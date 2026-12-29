@@ -331,6 +331,58 @@ fn loop_offset_preserves_original_frame_numbers_across_both_layers() {
 }
 
 #[cfg(unix)]
+fn frame_files(dir: &Path, prefix: &str) -> Vec<std::path::PathBuf> {
+    let mut files: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| e.file_name().to_string_lossy().starts_with(prefix))
+        .map(|e| e.path())
+        .collect();
+    files.sort();
+    files
+}
+
+#[cfg(unix)]
+#[test]
+fn spinner_repaint_updates_the_snapshot_even_when_the_cursor_stays_put() {
+    if ["stty", "bash"].iter().any(|p| which::which(p).is_err()) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("spinners.sh"),
+        include_str!("fixtures/spinners.sh"),
+    )
+    .unwrap();
+    success(&stdin(
+        &dir,
+        &["-q"],
+        include_str!("fixtures/spinners.tape"),
+    ));
+    let text = fs::read_to_string(dir.path().join("trace.txt")).unwrap();
+    let phases: Vec<_> = text
+        .lines()
+        .filter_map(|s| s.trim().strip_suffix(" Spinning..."))
+        .collect();
+    // Both Show and Screenshot save the visible screen. The final redraw
+    // returns to the initial phase without changing the cursor position.
+    assert_eq!(phases, ["∙●∙", "∙●∙", "∙∙●", "∙∙●", "∙●∙", "∙●∙"]);
+    let image = |file| fs::read(dir.path().join(file)).unwrap();
+    let first = image("first.png");
+    assert!(first != image("next.png"));
+    assert!(first == image("again.png"));
+
+    // The clock can sample a phase more than once on a busy machine.
+    let mut layers: Vec<_> = frame_files(&dir.path().join("layers"), "frame-text-")
+        .iter()
+        .map(|path| fs::read(path).unwrap())
+        .collect();
+    layers.dedup();
+    assert_eq!(layers.len(), 3);
+    assert!(layers[0] == layers[2]);
+}
+
+#[cfg(unix)]
 #[test]
 fn a_delayed_screenshot_uses_the_cursor_of_the_recorded_frame() {
     use nix::sys::signal::{Signal, kill};
@@ -361,17 +413,7 @@ Type@1ms "x" Sleep 340ms Screenshot shot.png Hide"##;
     std::thread::sleep(Duration::from_millis(375));
     kill(pid, Signal::SIGCONT).unwrap();
     success(&child.wait_with_output().unwrap());
-    let last = fs::read_dir(dir.path().join("frames"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| {
-            p.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("frame-cursor-")
-        })
-        .max()
-        .unwrap();
+    let paths = frame_files(&dir.path().join("frames"), "frame-cursor-");
     let cursor = |path: &Path| {
         let file = BufReader::new(fs::File::open(path).unwrap());
         let mut image = png::Decoder::new(file).read_info().unwrap();
@@ -385,7 +427,10 @@ Type@1ms "x" Sleep 340ms Screenshot shot.png Hide"##;
             .filter_map(|(i, p)| (*p == [255, 0, 255, 255]).then_some(i))
             .collect::<Vec<_>>()
     };
-    assert_eq!(cursor(&dir.path().join("shot.png")), cursor(&last));
+    assert_eq!(
+        cursor(&dir.path().join("shot.png")),
+        cursor(paths.last().unwrap())
+    );
 }
 
 #[cfg(unix)]
@@ -401,17 +446,7 @@ Type@150ms "        " Sleep 400ms"##;
 
     // Use the recording's own cursor layer as ground truth. Independent
     // runs can receive a PTY echo either side of a sampling boundary.
-    let mut paths: Vec<_> = fs::read_dir(dir.path().join("frames"))
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| {
-            p.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("frame-cursor-")
-        })
-        .collect();
-    paths.sort();
+    let paths = frame_files(&dir.path().join("frames"), "frame-cursor-");
     let samples: Vec<_> = paths
         .iter()
         .map(|path| {
