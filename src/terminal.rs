@@ -282,9 +282,12 @@ mod tests {
     }
 
     fn grid(rows: u32, columns: u32) -> Terminal {
+        // Recorded sizes are the *actual* PTY dimensions. Converting them
+        // through Set Rows/Columns would apply encoder rounding a second time.
         let s = Settings {
-            rows: Some(rows),
-            columns: Some(columns),
+            height: Some(rows * 24 + 10),
+            width: Some(columns * 12 + 25),
+            padding: 0,
             ..Settings::default()
         };
         let l = Layout::new(
@@ -303,22 +306,25 @@ mod tests {
         Terminal::new(l, s.theme, true)
     }
 
-    /// Compare screen contents and cursor reports at the original byte offsets.
+    /// Compare screen contents and cursor reports at the original byte offsets
+    /// and check the complete sequence of replies to the application.
     /// No input is ever sent to a shell. Chunk boundaries simulate PTY reads.
     fn check_replay(name: &str, input: &[u8], proof: &serde_json::Value) -> anyhow::Result<()> {
         let rows = proof["rows"].as_u64().unwrap().try_into()?;
         let cols = proof["columns"].as_u64().unwrap().try_into()?;
         let steps = proof["steps"].as_array().unwrap();
+        let expected_replies = proof["terminal_replies"].as_str().unwrap();
         assert!(!steps.is_empty(), "{name}");
         for size in [1, 7, 4096] {
             let mut t = grid(rows, cols);
             t.feed(b"\x1bc");
+            let mut replies = String::new();
             let mut start = 0;
             for step in steps {
                 let end: usize = step["n"].as_u64().unwrap().try_into()?;
                 assert!(end > start && end <= input.len(), "{name} at byte {end}");
                 for chunk in input[start..end].chunks(size) {
-                    t.feed(chunk);
+                    replies.push_str(&t.feed(chunk));
                 }
                 // Text output terminates the last row, screen() only
                 // separates rows. Keep every empty row in the comparison.
@@ -335,6 +341,7 @@ mod tests {
                 start = end;
             }
             assert_eq!(start, input.len(), "{name}");
+            assert_eq!(replies, expected_replies, "{name}, chunk {size}");
         }
         Ok(())
     }
