@@ -2,13 +2,21 @@ name: Rust
 
 on:
   push:
+    branches: ["**"]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  VHS_PUBLISH: "false"
+  CARGO_TERM_COLOR: always
+
 jobs:
   test:
+    name: Stable on ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -18,9 +26,49 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install Linux recording and test tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core mandoc openssh-client strace
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
       - run: cargo +stable fmt --all --check
       - run: cargo +stable clippy --locked --all-targets --all-features -- -D warnings
-      - run: cargo +stable test --locked --all-features
-      - run: cargo +stable test --locked --no-default-features
+      - run: cargo +stable clippy --locked --all-targets --no-default-features -- -D warnings
+      - run: cargo +stable test --locked --all-features -- --test-threads=2
+      - run: cargo +stable test --locked --no-default-features -- --test-threads=2
       - run: cargo +stable run --locked -- validate "examples/*.tape"
+      - name: Check the optimized binary and manual
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cargo +stable build --release --locked
+          target/release/vhs manual > "$RUNNER_TEMP/vhs.1"
+          mandoc -Tlint "$RUNNER_TEMP/vhs.1"
+          target/release/vhs -q -o "$RUNNER_TEMP/showcase.gif" examples/showcase.tape
+          ffmpeg -nostdin -v error -xerror -i "$RUNNER_TEMP/showcase.gif" -f null -
+          grep -F 'Native rendering' out/showcase.txt
+      - name: Fetch upstream Tape fixtures (VHS v2.0.1)
+        if: runner.os == 'Linux'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: charmbracelet/vhs
+          ref: 7952ba1889d6a4349a1e70f4d5c2d00d731dad7a
+          path: upstream-vhs
+          persist-credentials: false
+      - name: Check the pinned Go executable and run differential tests
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          ref="$RUNNER_TEMP/reference"
+          mkdir -p "$ref"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/charmbracelet/vhs/releases/download/v2.0.1/vhs_2.0.1_Linux_x86_64.tar.gz \
+            -o "$ref/vhs.tar.gz"
+          echo "3924d3e9fc9ae84704171475c4bc3d139a22b292025ed9d1c26dca1bd73ae9f2  $ref/vhs.tar.gz" | sha256sum --check
+          tar -xzf "$ref/vhs.tar.gz" -C "$ref" --strip-components=1 vhs_2.0.1_Linux_x86_64/vhs
+          export VHS_REFERENCE_BIN="$ref/vhs" VHS_UPSTREAM_ROOT="$GITHUB_WORKSPACE/upstream-vhs"
+          cargo +stable test --locked --test upstream -- --ignored --nocapture --test-threads=1
+      - name: Exercise sustained PTY redraws
+        if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch'
+        run: cargo +stable test --locked --test stability -- --ignored --nocapture
