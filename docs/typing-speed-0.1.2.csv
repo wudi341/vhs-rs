@@ -1,0 +1,16 @@
+script,input_sha256,go_accept,go_success,go_saw_input,pre_accept,pre_success,pre_saw_input,full_accept,full_success,full_saw_input,local_accept,local_success,local_saw_input
+"Set TypingSpeed 0m Type ""READY""",8a232efb3b9d44d7f5723a0594f475c55bee8803c0d4983a49332998f23ec818,0,0,0,1,1,1,0,0,0,0,0,0
+"Set TypingSpeed 0 m Type ""READY""",02302b509b3c5a3c9c0c00139def7e48dc40bff073cc1e7d9f86b1d57a57461f,0,0,0,1,1,1,0,0,0,0,0,0
+Set TypingSpeed 0.1m,6cccc25c0d756be23de0e1bb8c8b470f26ca02f0d51aa28e9bd0ae48d0dc96f0,0,0,0,1,1,0,0,0,0,0,0,0
+Set TypingSpeed 44m,9f2f882c1463be9f8adfeafb9315368e163a21671f27a8944ca48fa8bad9fd03,0,0,0,1,1,0,0,0,0,0,0,0
+"Set TypingSpeed ""0""m Type ""READY""",94a13815a78dfc0dd014454e4bb5baeca6bab02e84a11b9f7a9ad5d1064d9705,0,0,0,1,1,1,0,0,0,0,0,0
+"Set TypingSpeed 10ms Type ""READY""",ccb6d6d45907defd23e01952fee9dfac546329d2e84e033fe035ee46220edcf5,1,1,1,1,1,1,1,1,1,1,1,1
+"Set TypingSpeed 0 s Type ""READY""",3407befa3837d5d25c9126bf9a7a9968987ecb6bafbe0758720f6c54d0a0154a,1,1,1,1,1,1,1,1,1,1,1,1
+"Set TypingSpeed .01 Type ""READY""",9e2296c4f70da5d221363ac00b343d6b71493d4819b969e31cf3023172374c0c,1,1,1,1,1,1,1,1,1,1,1,1
+"Set TypingSpeed ""0.01""s Type ""READY""",c328c2ecbc05fd1c08a264e9adf64362f91cd09ef58ecc071cfbc7fa6382bf5d,1,1,1,1,1,1,1,1,1,1,1,1
+Set WaitTimeout 1m,1fff3db03c73c60783a7cc1e08302f06c2bc7e94080a9961842b3c99ea85f335,1,1,0,1,1,0,1,1,0,1,1,0
+Sleep 0m,b9d369df136f77c6bc5b4abc98c4e672324070f68ebb731eefef6f1aa7beb2f5,1,1,0,1,1,0,1,1,0,1,1,0
+"Type@0m ""READY""",2606bb698dad2dcd7d9e07b1e1251fc4bd21a85238044a09af9d056e925fb8bc,1,1,1,1,1,1,1,1,1,1,1,1
+Left@0m 1,779c956ac352204d0946c09d87901dde42967f9bac21304960a145a387171a94,1,1,0,1,1,0,1,1,0,1,1,0
+"Type ""ready"" Set TypingSpeed 0m Type ""OK""",8fc585578bef670b3c7f97ed0c39188fd716b81b2ab936fae573028601cbb34f,0,0,0,1,1,1,0,0,0,0,0,0
+"Set TypingSpeed ""25ms"" Type ""READY""",5e9d58fdb9f4fa5f1cb675a78ee7de2a3fb4600f18954d03f5755dcff9deb821,1,0,0,0,0,0,0,0,0,0,0,0
