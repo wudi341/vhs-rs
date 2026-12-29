@@ -38,6 +38,16 @@ jobs:
       - run: cargo +stable test --locked --all-features -- --test-threads=2
       - run: cargo +stable test --locked --no-default-features -- --test-threads=2
       - run: cargo +stable run --locked -- validate "examples/*.tape"
+      - name: Verify Linux package feature checks
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          export VHS_BIN_DIR="$RUNNER_TEMP/variants"
+          mkdir -p "$VHS_BIN_DIR"
+          cp target/debug/vhs "$VHS_BIN_DIR/vhs"
+          cargo +stable build --locked --no-default-features
+          cp target/debug/vhs "$VHS_BIN_DIR/vhs-local"
+          python3 -m unittest discover -s tests -p test_package.py -v
       - name: Check the optimized binary and manual
         if: runner.os == 'Linux'
         shell: bash

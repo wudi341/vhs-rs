@@ -38,6 +38,18 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def check_linux_program(path, version, *, ssh):
+    if run(path, "-v").decode().strip() != f"vhs version v{version}":
+        raise SystemExit(f"Wrong version in {path.name}")
+    # Cargo writes both variants to the same path. An invalid port stops
+    # serve before binding a socket or opening a host key in the SSH build.
+    probe = subprocess.run([path, "serve"], cwd=ROOT, env={"VHS_PORT": "invalid"},
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+    expected = b"invalid VHS_PORT" if ssh else b"serving requires a build with --features ssh"
+    if probe.returncode != 1 or expected not in probe.stderr:
+        raise SystemExit(f"Expected SSH {'enabled' if ssh else 'disabled'} in {path.name}")
+
+
 def archive(label, files, stamp, windows):
     buf = io.BytesIO()
     if windows:
@@ -113,9 +125,8 @@ def main():
         raise SystemExit(f"Missing release documents: {sorted(missing)}")
     binaries = args.bin_dir.resolve()
     native = binaries / "vhs"
-    for name in ("vhs", "vhs-local"):
-        if run(binaries / name, "-v").decode().strip() != f"vhs version v{version}":
-            raise SystemExit(f"Wrong version in {name}")
+    check_linux_program(native, version, ssh=True)
+    check_linux_program(binaries / "vhs-local", version, ssh=False)
     common["vhs.1"] = run(native, "manual")
     for shell, filename in [
         ("bash", "vhs.bash"), ("zsh", "_vhs"), ("fish", "vhs.fish"), ("powershell", "vhs.ps1")

@@ -63,6 +63,7 @@ cp target/x86_64-pc-windows-gnullvm/release/vhs.exe dist/build-components/vhs.ex
 使用与目标运行库对应的 [musl 许可](https://musl.libc.org/cgit/musl/tree/COPYRIGHT?h=v1.2.5)。本版使用 musl 1.2.5 的 `COPYRIGHT`，SHA-256 为 `f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af`。打包需要 Rust 工具链的 `share/doc/rust/COPYRIGHT-library.html` 及 `licenses/`，还需保留 LLVM-MinGW 发行目录中的版权说明。
 
 ```sh
+VHS_BIN_DIR=dist/build-components python3 -m unittest discover -s tests -p test_package.py -v
 python3 scripts/package.py --bin-dir dist/build-components \
   --musl-license /path/to/musl-1.2.5/COPYRIGHT \
   --llvm-mingw "$MINGW" --output dist
@@ -70,6 +71,8 @@ python3 scripts/package.py --bin-dir dist/build-components \
 ```
 
 [打包脚本](../scripts/package.py)从 `HEAD` 导出源码 ZIP，并为 Linux 生成两个压缩包，为 Windows 生成一个 ZIP。若编译后只修改了文档、测试或发布脚本，用 `--built-from` 明确指定编译提交。脚本检查列出的编译输入，记录两个提交、目标、编译器和二进制摘要到 `BUILD.json`。新增嵌入资源时应同步维护输入清单。脚本会执行所选 Linux 程序来导出补全和手册，只接受可信构建。
+
+打包时会对两个 Linux 程序分别执行版本检查和一次带无效端口的 `serve`。完整版应在监听端口、打开主机密钥前拒绝端口值，精简版应报告缺少 SSH 支持。上面的单元测试同时检查两者放反时能否拒绝打包。Windows 交叉构建还需在对应平台单独检查版本与功能。
 
 1. 在新目录再次打包，比较两个校验文件，并分别校验所有包。相同的文件、工具版本和 Git 提交应产生相同的归档。更换工具链后的二进制可能有差异。
 2. 解包后重新扫描，核对源码与 Git 树，检查许可、文件权限、实际架构和运行时依赖。禁止把测试用密钥、环境配置、临时目录或原始诊断材料混入分发包。
