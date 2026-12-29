@@ -133,8 +133,18 @@ pub fn symbol(
         '▐' => block(4, 0, 8, 8),
         '░'..='▓' => {
             // xterm uses a repeating stipple with fully opaque pixels.
-            for row in 0..h {
-                for col in 0..w {
+            // A cell can be much larger than a clipped viewport. Keep the
+            // original pattern origin while visiting only visible pixels.
+            let visible = |at: i32, size: u32, limit: u32| {
+                at.saturating_neg().max(0) as u32
+                    ..size.min((limit as i32).saturating_sub(at).max(0) as u32)
+            };
+            let cols = visible(x, w, dst.width);
+            if cols.is_empty() {
+                return true;
+            }
+            for row in visible(y, h, dst.height) {
+                for col in cols.clone() {
                     let medium = row % 2 == 0 && (row / 2) % 2 == col % 2;
                     let filled = match ch {
                         '░' => row % 2 == 0 && row % 4 == col % 4,
@@ -387,6 +397,23 @@ mod tests {
         }
         for (ch, ink) in [('░', 8), ('▒', 16), ('▓', 48)] {
             assert_eq!(pixels(ch, 8, 8).iter().filter(|a| **a == 255).count(), ink);
+        }
+    }
+
+    #[test]
+    fn clipped_stipples_keep_their_phase_in_oversized_cells() {
+        for ch in ['░', '▒', '▓'] {
+            let full = pixels(ch, 20, 16);
+            let mut crop = Canvas::new(9, 7, [0; 4]);
+            assert!(symbol(&mut crop, ch, (-3, -5), (65535, 65535), [255; 3]));
+            for y in 0..7 {
+                for x in 0..9 {
+                    assert_eq!(crop.pixels[y * 9 + x][3], full[(y + 5) * 20 + x + 3]);
+                }
+            }
+            let empty = crop.pixels.clone();
+            assert!(symbol(&mut crop, ch, (11, 0), (65535, 65535), [255; 3]));
+            assert_eq!(crop.pixels, empty);
         }
     }
 

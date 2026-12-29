@@ -134,9 +134,11 @@ ENVIRONMENT
 
 LIMITS
     The canvas is limited to 67,108,864 pixels and the viewport to 2,000,000
-    cells. Long recordings can require temporary disk space. Unix keeps
-    at most 1 MiB of unsent terminal input. A failed encode leaves an
-    existing video intact. Each output file is replaced independently.
+    cells. Above 2,000 columns only the visible grid is kept, so ScrollUp
+    cannot show earlier lines. Long recordings can require temporary disk
+    space. Unix keeps at most 1 MiB of unsent terminal input. A failed
+    encode leaves an existing video intact. Each output file is replaced
+    independently.
 
 AUTHORS
     wzx and the VHS-RS contributors. Tape syntax and command behavior

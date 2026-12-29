@@ -33,6 +33,24 @@ impl Timeout for ImmediateUpdates {
 
 type Processor = ansi::Processor<ImmediateUpdates>;
 
+fn terminal_config(columns: u16) -> Config {
+    // Alacritty 0.26 grows the history in blocks of at least 1,000 rows,
+    // even for a one-line scroll with a much smaller configured limit.
+    // When one block exceeds the entire budget, keep only the live grid.
+    let lines = 2_000_000 / usize::from(columns);
+    Config {
+        default_cursor_style: CursorStyle {
+            shape: CursorShape::Block,
+            blinking: true,
+        },
+        // Keep traditional key encodings even when the program requests Kitty.
+        kitty_keyboard: false,
+        osc52: Osc52::Disabled,
+        scrolling_history: if lines < 1000 { 0 } else { lines.min(10000) },
+        ..Config::default()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cursor {
     pub x: usize,
@@ -66,19 +84,7 @@ impl Terminal {
     }
 
     pub fn new(layout: Layout, theme: Theme, blink: bool) -> Self {
-        let config = Config {
-            default_cursor_style: CursorStyle {
-                shape: CursorShape::Block,
-                blinking: true,
-            },
-            // VHS v2 keeps traditional key encodings when an application
-            // attempts to push the Kitty keyboard protocol.
-            kitty_keyboard: false,
-            osc52: Osc52::Disabled,
-            scrolling_history: 10000.min(2_000_000 / usize::from(layout.cols)),
-            ..Config::default()
-        };
-        let term = Term::new(config, &layout, VoidListener);
+        let term = Term::new(terminal_config(layout.cols), &layout, VoidListener);
         Self {
             term,
             parser: Processor::default(),
@@ -126,11 +132,13 @@ impl Terminal {
                 }
             }
         }
+        // Limit the primary history before widening the stored lines, even
+        // if a startup program has already switched to the alternate screen.
+        if layout.cols != self.layout.cols {
+            self.term.set_options(terminal_config(layout.cols));
+        }
         self.layout = layout;
         self.term.resize(layout);
-        self.term
-            .grid_mut()
-            .update_history(10000.min(2_000_000 / usize::from(layout.cols)));
         self.changed = true;
         self.extensions.resized(&mut self.term, layout)
     }
@@ -421,6 +429,35 @@ mod tests {
             .unwrap();
         assert!(blink.cursor.is_none());
         assert!(Arc::ptr_eq(&frame.rows[0], &blink.rows[0]));
+    }
+
+    #[test]
+    fn wide_resize_bounds_the_primary_history_on_both_screens() {
+        use alacritty_terminal::grid::Dimensions;
+        assert_eq!(terminal_config(2000).scrolling_history, 1000);
+        assert_eq!(terminal_config(2001).scrolling_history, 0);
+        for alternate in [false, true] {
+            let mut t = term();
+            t.feed(b"past\r\none\r\ntwo\r\nthree");
+            assert_eq!(t.term.grid().history_size(), 1);
+            if alternate {
+                t.feed(b"\x1b[?1049h");
+            }
+            let layout = Layout {
+                cols: 2001,
+                ..t.layout
+            };
+            t.finish_startup(layout, Theme::default());
+            if alternate {
+                t.feed(b"\x1b[?1049l");
+            }
+            assert_eq!(t.term.grid().history_size(), 0);
+            assert_eq!(t.screen(), "one\ntwo\nthree");
+            t.feed(b"\r\nfour");
+            t.scroll(1);
+            assert_eq!(t.term.grid().history_size(), 0);
+            assert_eq!(t.screen(), "two\nthree\nfour");
+        }
     }
 
     #[test]
