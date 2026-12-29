@@ -119,18 +119,20 @@ fn parse_into(
     let file: Arc<Path> = file.into();
     let input = input.trim_start_matches('\u{feff}');
     let mut lexer = Lexer::new(input);
-    let (mut last, mut line) = (0, 1);
+    let (mut last, mut line, mut column) = (0, 1, 1);
     while lexer.next_command() {
         let start = lexer.pos;
-        line += input[last..start].bytes().filter(|c| *c == b'\n').count();
+        // A line can hold many commands. Count each Unicode scalar once,
+        // including the parts a previous command consumed on later lines.
+        for c in input[last..start].chars() {
+            if c == '\n' {
+                line += 1;
+                column = 1;
+            } else {
+                column += 1;
+            }
+        }
         last = start;
-        let column = input[..start]
-            .rsplit('\n')
-            .next()
-            .unwrap_or("")
-            .chars()
-            .count()
-            + 1;
         let at = Location {
             file: file.clone(),
             line,

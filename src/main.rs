@@ -14,7 +14,7 @@ mod theme;
 mod timeline;
 
 use std::fs;
-use std::io::{self, IsTerminal, Read};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -105,7 +105,7 @@ fn main() -> std::process::ExitCode {
     match run(cli) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("{e:#}");
+            let _ = writeln!(io::stderr(), "{e:#}");
             std::process::ExitCode::FAILURE
         }
     }
@@ -123,33 +123,39 @@ fn run(cli: Cli) -> Result<()> {
             let path = format!("{base}.tape");
             let output = format!("{base}.gif");
             let quoted = quote_path(&output)?;
-            fs::write(
-                &path,
-                include_str!("../examples/demo.tape").replacen("demo.gif", &quoted, 1),
-            )
-            .with_context(|| format!("cannot create {path}"))?;
+            let template = include_str!("../examples/demo.tape").replacen("demo.gif", &quoted, 1);
+            let dest = Path::new(&path);
+            if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
+                ensure!(parent.is_dir(), "cannot create {path}: missing directory");
+            }
+            let file = output::file::Staged::new(dest)?;
+            file.file()?.write_all(template.as_bytes())?;
+            file.commit()?;
             if !cli.quiet {
-                eprintln!("Created {path}");
+                writeln!(io::stderr(), "Created {path}")?;
             }
         }
         Some(Action::Validate { files }) => validate(&files)?,
         Some(Action::Themes { markdown }) => {
             if !cli.quiet {
+                let mut out = io::stderr().lock();
                 if markdown {
-                    eprintln!("# Themes\n");
+                    writeln!(out, "# Themes\n")?;
                 }
                 for name in theme::names() {
                     if markdown {
-                        eprintln!("* `{name}`");
+                        writeln!(out, "* `{name}`")?;
                     } else {
-                        eprintln!("{name}");
+                        writeln!(out, "{name}")?;
                     }
                 }
             }
         }
         Some(Action::Manual) => manual()?,
         Some(Action::Completion { shell }) => {
-            clap_complete::generate(shell, &mut Cli::command(), "vhs", &mut io::stdout());
+            let mut script = Vec::new();
+            clap_complete::generate(shell, &mut Cli::command(), "vhs", &mut script);
+            io::stdout().write_all(&script)?;
         }
         Some(Action::Record { shell }) => {
             ctrlc::set_handler(|| CANCELLED.store(true, Ordering::Relaxed))?;
@@ -220,12 +226,12 @@ fn validate(files: &[PathBuf]) -> Result<()> {
             glob::glob(&path.to_string_lossy())?.collect::<Result<Vec<_>, _>>()?
         };
         if paths.is_empty() {
-            eprintln!("{}: no matching files", path.display());
+            writeln!(io::stderr(), "{}: no matching files", path.display())?;
             valid = false;
         }
         for file in paths {
             if let Err(e) = read_tape(&file).and_then(|text| tape::parse(&file, &text)) {
-                eprintln!("{e:#}");
+                writeln!(io::stderr(), "{e:#}")?;
                 valid = false;
             }
         }
@@ -235,7 +241,12 @@ fn validate(files: &[PathBuf]) -> Result<()> {
 }
 
 fn quote_path(path: &str) -> Result<String> {
-    if !path.contains([' ', '\t', '#', '+', '@', '"', '\'', '`']) {
+    ensure!(Path::new(path).extension().is_some(), "missing tape name");
+    ensure!(
+        !path.contains(|c: char| c.is_control() && c != '\t'),
+        "unsupported control character in tape name"
+    );
+    if !path.contains(char::is_whitespace) && !path.contains(['#', '+', '@', '"', '\'', '`', '{']) {
         return Ok(path.to_owned());
     }
     let delimiter = ['"', '\'', '`']
@@ -246,7 +257,6 @@ fn quote_path(path: &str) -> Result<String> {
 }
 
 fn manual() -> Result<()> {
-    use std::io::Write;
     let text = include_str!("../assets/manual.txt");
     let mut out = io::stdout().lock();
     if out.is_terminal() {

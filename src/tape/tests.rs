@@ -103,6 +103,19 @@ fn waits_json_and_modifiers() {
 }
 
 #[test]
+fn positions_follow_multiline_strings_unicode_and_long_command_lists() {
+    let commands =
+        parse_str("\u{feff}  Type '界' '🙂' Enter\r\n  # skip\r\nCopy\n'字' Tab").unwrap();
+    let locations: Vec<_> = commands.iter().map(|c| (c.at.line, c.at.column)).collect();
+    assert_eq!(locations, [(1, 3), (1, 16), (3, 1), (4, 5)]);
+    let mut long = "Show ".repeat(20_000);
+    long.push_str("BadCommand\n  AnotherError");
+    let error = parse_str(&long).unwrap_err().to_string();
+    assert!(error.contains("test.tape:1:100001:"));
+    assert!(error.contains("test.tape:2:3:"));
+}
+
+#[test]
 fn errors_are_located_and_aggregated() {
     let err = parse_str("Set Oops 123\n  Wait+Bad\nType Enter\nSleep bar")
         .unwrap_err()

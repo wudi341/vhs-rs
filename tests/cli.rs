@@ -113,6 +113,66 @@ fn delayed_color_reply_is_consumed_before_returning_to_the_shell() {
 }
 
 #[test]
+fn new_produces_one_valid_output_for_names_with_tape_delimiters() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["brace{one", "full\u{3000}space", "a@b+c#d", "a'b`"] {
+        success(&vhs(&dir).args(["new", name]).output().unwrap());
+        let path = format!("{name}.tape");
+        let text = fs::read_to_string(dir.path().join(&path)).unwrap();
+        assert_eq!(
+            text.lines()
+                .filter(|line| line.starts_with("Output "))
+                .collect::<Vec<_>>(),
+            [format!("Output \"{name}.gif\"")],
+        );
+        success(&vhs(&dir).args(["validate", &path]).output().unwrap());
+    }
+}
+
+#[test]
+fn new_rejects_invalid_names_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let existing = dir.path().join(".tape");
+    fs::write(&existing, "keep").unwrap();
+    for name in [".tape", "first\nsecond", "ending\r", "missing/child"] {
+        let result = vhs(&dir).args(["new", name]).output().unwrap();
+        assert!(!result.status.success(), "{name:?}");
+    }
+    assert_eq!(fs::read_to_string(existing).unwrap(), "keep");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn new_replaces_a_symlink_without_truncating_its_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("original.tape");
+    let link = dir.path().join("other.tape");
+    fs::write(&original, "keep").unwrap();
+    std::os::unix::fs::symlink(&original, &link).unwrap();
+    success(&vhs(&dir).args(["new", "other"]).output().unwrap());
+    assert_eq!(fs::read_to_string(original).unwrap(), "keep");
+    assert!(!link.is_symlink());
+    assert!(
+        fs::read_to_string(link)
+            .unwrap()
+            .contains("Output other.gif")
+    );
+}
+
+#[test]
+fn closed_progress_pipe_returns_an_error_without_panicking() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("pipe.tape"), "Output demo.gif Sleep 1s").unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let result = vhs(&dir).arg("pipe.tape").stdout(writer).output().unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(!String::from_utf8_lossy(&result.stderr).contains("panicked"));
+    assert!(!dir.path().join("demo.gif").exists());
+}
+
+#[test]
 fn new_validate_manual_themes_completion() {
     let dir = tempfile::tempdir().unwrap();
     success(

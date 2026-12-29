@@ -1,6 +1,6 @@
 //! CLI diagnostics use the host terminal, independently of the recorded theme.
 use std::fmt;
-use std::io::{self, IsTerminal};
+use std::io::{self, IsTerminal, Write};
 use std::sync::LazyLock;
 
 use crate::tape::{Command, Op};
@@ -54,15 +54,15 @@ impl Palette {
 
 pub fn status(message: fmt::Arguments<'_>) {
     if *PALETTE == Palette::Plain {
-        eprintln!("{message}");
+        let _ = writeln!(io::stderr(), "{message}");
     } else {
-        eprintln!("\x1b[90m{message}\x1b[0m");
+        let _ = writeln!(io::stderr(), "\x1b[90m{message}\x1b[0m");
     }
 }
 
 pub fn hint() {
     const HINT: &str = "Host your GIF on vhs.charm.sh: vhs publish <file>.gif";
-    eprintln!("{}", paint(PALETTE.faint(), HINT));
+    let _ = writeln!(io::stderr(), "{}", paint(PALETTE.faint(), HINT));
 }
 
 fn paint(code: &str, text: &str) -> String {
@@ -72,13 +72,13 @@ fn paint(code: &str, text: &str) -> String {
     format!("\x1b[{code}m{text}\x1b[0m")
 }
 
-pub fn command(cmd: &Command, hidden: bool) {
+pub fn command(cmd: &Command, hidden: bool) -> io::Result<()> {
     // Avoid building the whole line when the log goes to a pipe.
     let special = (hidden && matches!(cmd.op, Op::Env(..))) || cmd.text.contains('\t');
     if *PALETTE == Palette::Plain && !special {
-        println!("{cmd}");
+        writeln!(io::stdout(), "{cmd}")
     } else {
-        println!("{}", highlight(cmd, hidden, *PALETTE));
+        writeln!(io::stdout(), "{}", highlight(cmd, hidden, *PALETTE))
     }
 }
 
@@ -149,7 +149,6 @@ fn background_is_light() -> Option<bool> {
     use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
     use nix::sys::termios::{self, SetArg, Termios, tcgetattr, tcsetattr};
     use nix::unistd::{getpgrp, read, tcgetpgrp, ttyname};
-    use std::io::Write;
     use std::os::fd::AsFd;
     use std::time::{Duration, Instant};
 

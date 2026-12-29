@@ -110,10 +110,11 @@ pub fn record(shell: Option<String>) -> Result<()> {
     drop(stderr);
     drop(raw);
     translate(&input, &mut actions);
+    let mut out = io::stdout().lock();
     if name != DEFAULT_SHELL {
-        println!("Set Shell {name}");
+        writeln!(out, "Set Shell {name}")?;
     }
-    print!("{}", finish(actions));
+    out.write_all(finish(actions).as_bytes())?;
     Ok(())
 }
 
