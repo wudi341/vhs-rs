@@ -455,3 +455,22 @@ Type "x"
     assert_eq!(screens[4], "r5\nr6\nr7\nr8\n");
     assert_eq!(screens[5], "r6\nr7\nr8\n> x\n");
 }
+
+#[test]
+fn subcommands_honor_global_quiet_without_discarding_a_tape() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [["themes", "-q"], ["--quiet", "themes"]] {
+        let result = vhs(&dir).args(args).output().unwrap();
+        success(&result);
+        assert!(result.stdout.is_empty() && result.stderr.is_empty());
+    }
+    for args in [
+        vec!["file.tape", "themes"],
+        vec!["-o", "file.gif", "themes"],
+        vec!["-p", "themes"],
+    ] {
+        let result = vhs(&dir).args(args).output().unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("subcommand"));
+    }
+}

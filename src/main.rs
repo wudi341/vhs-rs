@@ -111,6 +111,11 @@ fn main() -> std::process::ExitCode {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    // The global quiet flag remains usable on either side of a subcommand.
+    ensure!(
+        cli.command.is_none() || (cli.file.is_none() && cli.output.is_empty() && !cli.publish),
+        "a tape file, --output and --publish cannot be combined with a subcommand"
+    );
     match cli.command {
         Some(Action::New { name }) => {
             let base = name.strip_suffix(".tape").unwrap_or(&name);
