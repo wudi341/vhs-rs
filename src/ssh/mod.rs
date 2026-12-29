@@ -37,6 +37,20 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
         .build()?)
 }
 
+#[cfg(feature = "ssh")]
+fn open_gif(path: &Path) -> Result<std::fs::File> {
+    use std::io::{Read, Seek};
+    let mut file = std::fs::File::open(path)?;
+    let mut header = [0; 6];
+    file.read_exact(&mut header)?;
+    ensure!(
+        &header == b"GIF89a" || &header == b"GIF87a",
+        "invalid GIF file"
+    );
+    file.rewind()?;
+    Ok(file)
+}
+
 pub fn publish(path: &Path, quiet: bool) -> Result<()> {
     ensure!(
         path.extension().is_some_and(|ext| ext == "gif"),
@@ -44,20 +58,18 @@ pub fn publish(path: &Path, quiet: bool) -> Result<()> {
     );
     #[cfg(feature = "ssh")]
     {
-        use std::io::{IsTerminal, Read};
-        let mut header = [0; 6];
-        std::fs::File::open(path)?.read_exact(&mut header)?;
-        ensure!(
-            &header == b"GIF89a" || &header == b"GIF87a",
-            "invalid GIF file"
-        );
-        let url = runtime()?.block_on(client::publish(path))?;
+        use std::io::{IsTerminal, Write};
+        // Keep the checked file open across the SSH handshake. A simultaneous
+        // recording may have replaced its pathname by the time we send it.
+        let file = open_gif(path)?;
+        let url = runtime()?.block_on(client::publish(file))?;
         if !quiet && std::io::stdout().is_terminal() {
-            eprintln!(
+            writeln!(
+                std::io::stderr(),
                 "Share with Markdown\n  ![Made with VHS]({url})\nOr HTML\n  <img src=\"{url}\" alt=\"Made with VHS\">"
-            );
+            )?;
         }
-        println!("{url}");
+        writeln!(std::io::stdout(), "{url}")?;
         Ok(())
     }
     #[cfg(not(feature = "ssh"))]

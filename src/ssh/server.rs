@@ -9,11 +9,11 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use russh::{
-    Channel, ChannelId, ChannelMsg,
+    Channel, ChannelId, ChannelMsg, ChannelOpenFailure,
     keys::PublicKey,
     server::{self, Msg, Server as _, Session},
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::{
     CANCELLED,
@@ -184,10 +184,15 @@ impl server::Handler for Service {
         reply: server::ChannelOpenHandle,
         _: &mut Session,
     ) -> Result<()> {
-        let slots = self.slots.clone();
+        // Bound partial uploads as well as renders. Otherwise each unfinished
+        // request can keep its own 8 MiB buffer without occupying a slot.
+        let Ok(slot) = self.slots.clone().try_acquire_owned() else {
+            reply.reject(ChannelOpenFailure::ResourceShortage).await;
+            return Ok(());
+        };
         reply.accept().await;
         tokio::spawn(async move {
-            let status = match request(&mut channel, slots).await {
+            let status = match request(&mut channel, slot).await {
                 Ok(()) => 0,
                 Err(e) => {
                     let _ = channel.extended_data_bytes(1, format!("{e:#}\n")).await;
@@ -236,7 +241,7 @@ impl server::Handler for Service {
     }
 }
 
-async fn request(channel: &mut Channel<Msg>, slots: Arc<Semaphore>) -> Result<()> {
+async fn request(channel: &mut Channel<Msg>, slot: OwnedSemaphorePermit) -> Result<()> {
     let mut input = Vec::new();
     let mut started = false;
     loop {
@@ -260,16 +265,12 @@ async fn request(channel: &mut Channel<Msg>, slots: Arc<Semaphore>) -> Result<()
         }
     }
     ensure!(started, "expected a shell request");
-    let slot = slots
-        .try_acquire_owned()
-        .context("all recording slots are busy")?;
     let cancelled = Arc::new(AtomicBool::new(false));
     let stop = cancelled.clone();
-    let mut job = tokio::task::spawn_blocking(move || {
-        let _slot = slot;
-        render(&input, stop)
-    });
-    let (_dir, path) = loop {
+    // A cancelled blocking job can outlive this future. Keep its slot until
+    // it exits, or until the completed video has been sent to the client.
+    let mut job = tokio::task::spawn_blocking(move || render(&input, stop).map(|r| (slot, r)));
+    let (_slot, (_dir, path)) = loop {
         tokio::select! {
             result = &mut job => break result??,
             msg = channel.wait() => if matches!(msg,None|Some(ChannelMsg::Close|ChannelMsg::Signal{..})) {
@@ -302,4 +303,61 @@ fn render(input: &[u8], cancel: Arc<AtomicBool>) -> Result<(tempfile::TempDir, P
     plan.actions.retain(|a| !matches!(a.op, Op::Screenshot(_)));
     crate::render_plan(&plan, true)?;
     Ok((dir, path))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use russh::client;
+    use russh::keys::{Algorithm, PrivateKey, PublicKeyOrCertificate};
+
+    struct TestClient(PublicKey);
+
+    impl client::Handler for TestClient {
+        type Error = anyhow::Error;
+
+        async fn check_server_key(&mut self, key: &PublicKeyOrCertificate) -> Result<bool> {
+            Ok(key.public_key().key_data() == self.0.key_data())
+        }
+    }
+
+    #[tokio::test]
+    async fn unfinished_upload_occupies_a_slot_until_the_channel_closes() -> Result<()> {
+        let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)?;
+        let client = TestClient(key.public_key().clone());
+        let mut config = server::Config::default();
+        config.keys.push(key);
+        let slots = Arc::new(Semaphore::new(1));
+        let service = Service {
+            keys: Arc::default(),
+            slots: slots.clone(),
+        };
+        let (local, remote) = tokio::io::duplex(65536);
+        let server = tokio::spawn(async move {
+            let _ = server::run_stream(Arc::new(config), remote, service)
+                .await?
+                .await;
+            Ok::<_, anyhow::Error>(())
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut conn = client::connect_stream(Arc::default(), local, client).await?;
+            assert!(conn.authenticate_none("tester").await?.success());
+            let first = conn.channel_open_session().await?;
+            first.request_shell(true).await?;
+            first.data_bytes("Sleep ").await?;
+            assert!(matches!(
+                conn.channel_open_session().await,
+                Err(russh::Error::ChannelOpenFailure(
+                    ChannelOpenFailure::ResourceShortage
+                ))
+            ));
+            first.close().await?;
+            drop(slots.acquire().await?);
+            conn.channel_open_session().await?.close().await?;
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        server.abort();
+        Ok(())
+    }
 }

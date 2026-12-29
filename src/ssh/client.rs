@@ -1,4 +1,5 @@
 use std::env;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -50,16 +51,16 @@ fn data_dir() -> Result<PathBuf> {
     Ok(data.join("vhs"))
 }
 
-pub async fn publish(path: &Path) -> Result<String> {
+pub async fn publish(file: File) -> Result<String> {
     timeout(
         Duration::from_secs(120),
-        upload(path, "ghost.charm.sh", 22, &data_dir()?),
+        upload(file, "ghost.charm.sh", 22, &data_dir()?),
     )
     .await
     .context("publishing timed out")?
 }
 
-async fn upload(path: &Path, host: &str, port: u16, dir: &Path) -> Result<String> {
+async fn upload(file: File, host: &str, port: u16, dir: &Path) -> Result<String> {
     let key = super::identity(&dir.join("vhs_ed25519"))?;
     let verifier = Host {
         name: host.into(),
@@ -75,7 +76,7 @@ async fn upload(path: &Path, host: &str, port: u16, dir: &Path) -> Result<String
     ensure!(result.success(), "publishing service rejected the SSH key");
     let mut channel = session.channel_open_session().await?;
     channel.exec(true, "").await?;
-    channel.data(tokio::fs::File::open(path).await?).await?;
+    channel.data(tokio::fs::File::from_std(file)).await?;
     channel.eof().await?;
     let mut output = Vec::new();
     let mut errors = Vec::new();
@@ -96,13 +97,22 @@ async fn upload(path: &Path, host: &str, port: u16, dir: &Path) -> Result<String
     ensure!(
         status.is_none_or(|s| s == 0),
         "publishing failed: {}",
-        String::from_utf8_lossy(&errors)
+        String::from_utf8_lossy(&errors).trim().escape_debug()
     );
-    let url = std::str::from_utf8(&output)?.trim();
+    response_url(&output)
+}
+
+fn response_url(output: &[u8]) -> Result<String> {
+    let url = std::str::from_utf8(output)?.trim_end_matches(['\r', '\n']);
+    let authority = url
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split(['/', '?', '#']).next())
+        .unwrap_or_default();
     ensure!(
-        url.starts_with("https://")
-            && !url.contains(['<', '>', '"', '\''])
-            && !url.contains(char::is_whitespace),
+        !authority.is_empty()
+            && !authority.contains('@')
+            && !url.contains(['<', '>', '"', '\'', '\\', '(', ')'])
+            && !url.contains(|c: char| c.is_whitespace() || c.is_control()),
         "unexpected response from publishing service"
     );
     Ok(url.to_owned())
@@ -115,6 +125,25 @@ mod tests {
     use russh::server::{self, Msg, Session};
     use russh::{Channel, ChannelId};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn publishing_response_must_be_one_printable_https_link() {
+        assert_eq!(
+            response_url(b"https://example.org/a.gif?play=1\r\n").unwrap(),
+            "https://example.org/a.gif?play=1"
+        );
+        for invalid in [
+            "https://",
+            "https:///a.gif",
+            "http://example.org",
+            "https://example.org@other.invalid/",
+            "https://example.org/\x1b[2J",
+            "https://example.org/a.gif\nextra",
+            "https://example.org/)\u{1b}",
+        ] {
+            assert!(response_url(invalid.as_bytes()).is_err());
+        }
+    }
 
     struct LocalPublisher {
         user_key: keys::PublicKey,
@@ -188,6 +217,10 @@ mod tests {
         let path = dir.join("case.gif");
         let data = b"GIF89a".repeat(12000);
         std::fs::write(&path, &data)?;
+        let file = super::super::open_gif(&path)?;
+        std::fs::rename(&path, dir.join("earlier.gif"))?;
+        std::fs::write(&path, b"replaced")?;
+        assert!(super::super::open_gif(&path).is_err());
         let key = super::super::identity(&dir.join("vhs_ed25519"))?;
         let host = super::super::identity(&dir.join("server"))?;
         let handler = LocalPublisher {
@@ -207,7 +240,7 @@ mod tests {
         });
         let url = timeout(
             Duration::from_secs(10),
-            upload(&path, "127.0.0.1", port, dir),
+            upload(file, "127.0.0.1", port, dir),
         )
         .await??;
         assert_eq!(url, "https://example.invalid/video.gif");
