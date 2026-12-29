@@ -389,3 +389,83 @@ read -rn1
     assert!(expected.contains("RETURNED"));
     assert_eq!(capture(Path::new(env!("CARGO_BIN_EXE_vhs"))), expected);
 }
+
+/// Replay a short JQP-like interaction with deterministic output. Decode the
+/// actual GIF against its own input clock rather than comparing two independent
+/// scheduler traces frame for frame.
+#[cfg(unix)]
+#[test]
+#[ignore = "set VHS_REFERENCE_BIN to v2.0.1 and install Bash, stty and FFmpeg"]
+fn repeated_scrolling_tui_uses_the_recorded_samples_for_playback() {
+    let reference = PathBuf::from(std::env::var_os("VHS_REFERENCE_BIN").unwrap())
+        .canonicalize()
+        .unwrap();
+    let native = Path::new(env!("CARGO_BIN_EXE_vhs"));
+    let app = r#"set -eu
+stty raw -echo
+printf '\033[?1049h\033[?25l\033[?5W\033[H\033[2JREADY\033[2;6r'
+for ((i=1; i<=20; i++)); do
+  IFS= read -rn3 key
+  [[ "$key" == $'\033[B' ]] || exit 1
+  printf '\033[S\033[6;1Hrow\t%02d' "$i"
+done
+printf '\033[8;1HDONE'
+IFS= read -rn1
+"#;
+    let capture = |exe: &Path, hz: usize| {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("scroll.sh"), app).unwrap();
+        let tape = format!(
+            r#"Output screen.txt Output frames/ Output scroll.gif
+Set Shell bash Set Width 480 Set Padding 4 Set FontSize 14
+Set Framerate {hz} Set Rows 8
+Hide Type@0ms "exec bash scroll.sh" Enter
+Wait+Screen@5s /(?m)^READY$/
+Show Sleep 100ms Down@25ms 20
+Wait+Screen@5s /(?m)^DONE$/
+Sleep 120ms"#
+        );
+        fs::write(dir.path().join("scroll.tape"), tape).unwrap();
+        let output = Command::new(exe)
+            .args(["-q", "scroll.tape"])
+            .current_dir(dir.path())
+            .env("HOME", dir.path())
+            .env("TMPDIR", dir.path())
+            .env("VHS_PUBLISH", "false")
+            .env_remove("PROMPT_COMMAND")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{exe:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let layers = fs::read_dir(dir.path().join("frames")).unwrap().count();
+        assert!(layers > 0 && layers.is_multiple_of(2));
+        let samples = layers / 2;
+        let file = fs::File::open(dir.path().join("scroll.gif")).unwrap();
+        let mut gif = gif::DecodeOptions::new().read_info(file).unwrap();
+        let mut frames = 0;
+        while let Some(frame) = gif.read_next_frame().unwrap() {
+            assert_eq!(frame.delay, 4);
+            frames += 1;
+        }
+        assert_eq!(frames, 1 + (samples - 1) * 25 / hz);
+        let log = fs::read_to_string(dir.path().join("screen.txt")).unwrap();
+        let sep = "─".repeat(80) + "\n";
+        let last = log.trim_end_matches(&sep).rsplit(&sep).next().unwrap();
+        assert_eq!(
+            last,
+            "READY\nrow     16\nrow     17\nrow     18\nrow     19\nrow     20\n\nDONE\n"
+        );
+        eprintln!("{exe:?}: {hz} Hz, {samples} samples, {frames} frames");
+    };
+    for (hz, first, second) in [
+        (50, &*reference, native),
+        (25, native, &*reference),
+        (50, &*reference, native),
+    ] {
+        capture(first, hz);
+        capture(second, hz);
+    }
+}
