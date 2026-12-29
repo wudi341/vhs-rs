@@ -1,35 +1,20 @@
 //! The terminal has a single owner. PTY bytes, key presses and frame sampling
 //! are ordered by the recorder, so a screenshot never races the next action.
 mod extensions;
+mod palette;
 pub use extensions::OVERLINE;
 
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use alacritty_terminal::event::{Event, EventListener, WindowSize};
+use alacritty_terminal::event::VoidListener;
 use alacritty_terminal::grid::Scroll;
-use alacritty_terminal::index::Line;
+use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config, Osc52, Term, TermMode};
-use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor, Rgb};
+use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor};
 
 use crate::{layout::Layout, theme::Theme};
-
-#[derive(Default, Clone)]
-struct Replies(Rc<RefCell<Vec<Event>>>);
-
-impl EventListener for Replies {
-    fn send_event(&self, event: Event) {
-        if matches!(
-            event,
-            Event::PtyWrite(_) | Event::ColorRequest(..) | Event::TextAreaSizeRequest(_)
-        ) {
-            self.0.borrow_mut().push(event);
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cursor {
@@ -46,10 +31,9 @@ pub struct Snapshot {
 }
 
 pub struct Terminal {
-    term: Term<Replies>,
+    term: Term<VoidListener>,
     parser: Processor,
     extensions: extensions::Extensions,
-    replies: Replies,
     layout: Layout,
     theme: Theme,
     blink: bool,
@@ -59,7 +43,6 @@ pub struct Terminal {
 
 impl Terminal {
     pub fn new(layout: Layout, theme: Theme, blink: bool) -> Self {
-        let replies = Replies::default();
         let config = Config {
             default_cursor_style: CursorStyle {
                 shape: CursorShape::Block,
@@ -72,12 +55,11 @@ impl Terminal {
             scrolling_history: 10000.min(2_000_000 / usize::from(layout.cols)),
             ..Config::default()
         };
-        let term = Term::new(config, &layout, replies.clone());
+        let term = Term::new(config, &layout, VoidListener);
         Self {
             term,
             parser: Processor::default(),
             extensions: extensions::Extensions::default(),
-            replies,
             layout,
             theme,
             blink,
@@ -90,13 +72,44 @@ impl Terminal {
         *self.term.mode()
     }
 
+    pub fn resize_after_startup(&mut self, layout: Layout) -> String {
+        // The VHS startup resize preserves the upper left of the banner.
+        // Clip it before resizing so the grid does not wrap discarded
+        // columns or push the first lines into scrollback.
+        let grid = self.term.grid_mut();
+        let cols = usize::from(layout.cols);
+        let rows = i32::from(layout.rows);
+        grid.cursor.point.line = grid.cursor.point.line.min(Line(rows - 1));
+        grid.cursor.point.column = grid.cursor.point.column.min(Column(cols - 1));
+        if layout.cols != self.layout.cols {
+            for line in 0..rows.min(i32::from(self.layout.rows)) {
+                let row = &mut grid[Line(line)];
+                if layout.cols < self.layout.cols {
+                    row[Column(cols)..].fill(Cell::default());
+                } else {
+                    row[Column(usize::from(self.layout.cols) - 1)]
+                        .flags
+                        .remove(Flags::WRAPLINE);
+                }
+            }
+        }
+        self.layout = layout;
+        self.term.resize(layout);
+        self.term
+            .grid_mut()
+            .update_history(10000.min(2_000_000 / usize::from(layout.cols)));
+        self.changed = true;
+        self.extensions.resized(layout)
+    }
+
     pub fn feed(&mut self, bytes: &[u8]) -> String {
+        let mut reply = String::new();
         if !bytes.is_empty() {
-            self.extensions.feed(
+            reply = self.extensions.feed(
                 bytes,
                 &mut self.parser,
                 &mut self.term,
-                &self.replies,
+                &self.theme,
                 self.layout,
             );
             self.changed = true;
@@ -109,31 +122,6 @@ impl Terminal {
         {
             self.parser.stop_sync(&mut self.term);
             self.changed = true;
-        }
-        let mut reply = String::new();
-        for event in self.replies.0.borrow_mut().drain(..) {
-            match event {
-                Event::PtyWrite(s) => reply.push_str(&s),
-                Event::ColorRequest(index, format) => {
-                    let [r, g, b] = self.theme.overrides(self.term.colors()).indexed(index);
-                    let mut response = format(Rgb { r, g, b });
-                    if index < 256 && response.ends_with('\x07') {
-                        response.pop();
-                        response.push_str("\x1b\\");
-                    }
-                    reply.push_str(&response);
-                }
-                Event::TextAreaSizeRequest(format) => {
-                    let layout = self.layout;
-                    reply.push_str(&format(WindowSize {
-                        num_lines: layout.rows,
-                        num_cols: layout.cols,
-                        cell_width: (layout.cell.w as u16).min(u16::MAX / layout.cols),
-                        cell_height: (layout.cell.h as u16).min(u16::MAX / layout.rows),
-                    }));
-                }
-                _ => {}
-            }
         }
         reply
     }
@@ -361,6 +349,106 @@ mod tests {
         for (input, want) in cases {
             let got: String = input.as_bytes().iter().map(|&b| t.feed(&[b])).collect();
             assert_eq!(got, want, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn device_and_cursor_queries_reply_at_the_point_of_the_request() {
+        let mut t = term();
+        assert_eq!(
+            t.feed(b"\x1b[c\x1b[0c\x1b[>c\x1b[1c\x1b[=c\x1bZ"),
+            "\x1b[?62;1;6;22c\x1b[?62;1;6;22c\x1b[>1;10;0c"
+        );
+        assert_eq!(
+            t.feed(b"\x1b[2;3H\x1b[?6nxy\x1b[6n\x1b[14;2t\x1b[14;0t"),
+            "\x1b[?2;3R\x1b[2;5R\x1b[4;72;120t"
+        );
+        // A single-byte ST can also appear at a read boundary.
+        assert_eq!(t.feed(b"\x1bP$qm\x9c"), "\x1bP1$r0m\x1b\\");
+        assert_eq!(t.feed(b"a\x1b[6n"), "\x1b[2;6R");
+    }
+
+    #[test]
+    fn mode_queries_track_defaults_changes_and_reset() {
+        let mut t = term();
+        assert_eq!(
+            t.feed(b"\x1b[?25$p\x1b[?1047$p\x1b[?2026$p\x1b[4$p\x1b[20$p"),
+            "\x1b[?25;1$y\x1b[?1047;2$y\x1b[?2026;0$y\x1b[4;0$y\x1b[20;2$y"
+        );
+        assert_eq!(
+            t.feed(b"\x1b[?25l\x1b[?25$p\x1b[?2048h\x1b[?2048$p\x1b[?2048l\x1b[?2048$p"),
+            "\x1b[?25;2$y\x1b[48;3;10;0;0t\x1b[?2048;1$y\x1b[?2048;2$y"
+        );
+        assert_eq!(
+            t.feed(b"\x1b[4 q\x1b[?12h\x1bP$q q\x1b\\\x1b[?12$p"),
+            "\x1bP1$r4 q\x1b\\\x1b[?12;1$y"
+        );
+        assert_eq!(
+            t.feed(b"\x1bc\x1b[?2048$p\x1b[?25$p"),
+            "\x1b[?2048;0$y\x1b[?25;1$y"
+        );
+    }
+
+    #[test]
+    fn startup_resize_clips_the_banner_and_resets_the_scroll_region() {
+        let mut t = term();
+        t.feed(b"top-line\r\nmiddle\r\nbottom\x1b[2;3r\x1b[3;7H");
+        assert_eq!(t.feed(b"\x1b[?2048h"), "\x1b[48;3;10;0;0t");
+        let resized = t.resize_after_startup(Layout {
+            rows: 2,
+            cols: 5,
+            ..t.layout
+        });
+        assert_eq!(resized, "\x1b[48;2;5;0;0t");
+        assert_eq!(t.screen(), "top-l\nmiddl");
+        assert_eq!(
+            t.feed(b"\x1b[6n\x1bP$qr\x1b\\"),
+            "\x1b[2;5R\x1bP1$r1;2r\x1b\\"
+        );
+        t.scroll(1);
+        assert_eq!(t.screen(), "top-l\nmiddl");
+    }
+
+    #[test]
+    fn alternate_screen_and_saved_cursor_follow_dec_modes() {
+        let mut t = term();
+        assert_eq!(t.feed(b"abc\x1b[?1048hdef\x1b[?1048l\x1b[6n"), "\x1b[1;4R");
+        for mode in [1047, 1049] {
+            let enter = format!("\x1b[?{mode}h\x1b[6nalt");
+            assert_eq!(t.feed(enter.as_bytes()), "\x1b[1;1R");
+            assert_eq!(t.screen(), "alt\n\n");
+            let exit = format!("\x1b[?{mode}l\x1b[6n");
+            assert_eq!(t.feed(exit.as_bytes()), "\x1b[1;4R");
+            assert_eq!(t.screen(), "abcdef\n\n");
+        }
+    }
+
+    #[test]
+    fn osc_colors_preserve_order_and_use_the_vhs_terminators() {
+        let bytes = b"\x1b]4;1;?;1;#abc;1;?\x07\x1b]104;1\x1b\\\x1b]4;1;?\x1b\\\
+                      \x1b]10;#abc\x07\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]10;?;?\x07";
+        let expected = concat!(
+            "\x1b]4;1;rgb:d7d7/4e4e/6f6f\x1b\\",
+            "\x1b]4;1;rgb:aaaa/bbbb/cccc\x1b\\",
+            "\x1b]4;1;rgb:d7d7/4e4e/6f6f\x1b\\",
+            "\x1b]10;rgb:aaaa/bbbb/cccc\x07",
+            "\x1b]11;rgb:1717/1717/1717\x07"
+        );
+        for n in [1, 3, 17, bytes.len()] {
+            let mut t = term();
+            let replies: String = bytes.chunks(n).map(|buf| t.feed(buf)).collect();
+            assert_eq!(replies, expected, "chunk size {n}");
+            assert_eq!(
+                t.snapshot(None, Instant::now())
+                    .unwrap()
+                    .colors
+                    .indexed(256),
+                [170, 187, 204]
+            );
+            assert_eq!(
+                t.feed(b"\x1b]4;13;rgb:abcd/0102/23;13;?\x07"),
+                "\x1b]4;13;rgb:abab/0101/2323\x1b\\"
+            );
         }
     }
 

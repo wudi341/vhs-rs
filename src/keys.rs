@@ -130,22 +130,20 @@ impl Key {
         if self == Tab && mods.shift {
             return "\x1b[Z".into();
         }
+        if self == Backspace && mods.ctrl {
+            return "\x08".into();
+        }
         let mut result = String::with_capacity(5);
         if mods.alt {
             result.push('\x1b');
         }
         if mods.ctrl {
             result.push(match c {
-                ' ' | '@' | '2' => '\0',
-                '3' => '\x1b',
-                '4' => '\x1c',
-                '5' => '\x1d',
-                '6' => '\x1e',
-                '7' | '-' => '\x1f',
-                '8' | '?' => '\x7f',
-                '\x7f' => '\x08',
+                ' ' | '@' => '\0',
+                '-' => '\x1f',
+                '\r' => '\r',
                 'A'..='_' | 'a'..='z' => (c as u8 & 0x1f) as char,
-                _ => c,
+                _ => return result,
             });
         } else if mods.shift {
             let from = "1234567890-=[]\\;',./`";
@@ -182,6 +180,12 @@ mod tests {
             "\x1b[99;5u"
         );
         assert_eq!(Key::Char('-').encode(ctrl, TermMode::NONE), "\x1f");
+        assert_eq!(Key::Char('2').encode(ctrl, TermMode::NONE), "");
+        assert_eq!(Key::Char('?').encode(ctrl, TermMode::NONE), "");
+        assert_eq!(
+            Key::Backspace.encode(Modifiers { alt: true, ..ctrl }, TermMode::NONE),
+            "\x08"
+        );
         assert_eq!(Key::Char('[').encode(shift, TermMode::NONE), "{");
         assert_eq!(Key::Tab.encode(shift, TermMode::NONE), "\x1b[Z");
         assert_eq!(

@@ -44,6 +44,7 @@ pub enum Op {
     Env(String, String),
     Type(String, Option<Duration>),
     ModifiedText(String, Modifiers),
+    NoKey,
     Press(Key, Modifiers, Option<Duration>, u32),
     Scroll(i32, Option<Duration>, u32),
     Sleep(Duration),
@@ -241,11 +242,17 @@ fn command(l: &mut Lexer<'_>) -> Result<Op> {
         "Type" | "Copy" => {
             let delay = if name == "Type" { speed(l)? } else { None };
             let mut parts = Vec::new();
-            while !matches!(l.peek(), None | Some('\r' | '\n' | '#')) {
-                let quoted = matches!(l.peek(), Some('"' | '\'' | '`'));
+            loop {
+                // Newlines separate tokens just like spaces in VHS. A
+                // comment or a command ends a string list.
                 let mut next = *l;
+                next.skip_whitespace();
+                if matches!(next.peek(), None | Some('#')) {
+                    break;
+                }
+                let quoted = matches!(next.peek(), Some('"' | '\'' | '`'));
                 let word = next.string("string")?;
-                if !quoted && is_command(word) {
+                if !quoted && (is_command(word) || !bare_string(word)) {
                     break;
                 }
                 parts.push(word);
@@ -298,33 +305,107 @@ fn command(l: &mut Lexer<'_>) -> Result<Op> {
 }
 
 fn modified(l: &mut Lexer<'_>, first: &str) -> Result<Op> {
-    let mut mods = Modifiers::default();
-    let mut token = first;
-    loop {
-        match token {
-            "Ctrl" if !mods.ctrl => mods.ctrl = true,
-            "Alt" if !mods.alt => mods.alt = true,
-            "Shift" if !mods.shift => mods.shift = true,
-            "Ctrl" | "Alt" | "Shift" => bail!("duplicate modifier {token}"),
-            _ => break,
-        }
-        ensure!(l.eat('+'), "expected '+' and a key after {token}");
-        token = if l.eat('@') { "@" } else { l.string("key")? };
-    }
-    ensure!(l.peek() != Some('+'), "modifiers must precede the key");
-    let key = match Key::named(token) {
-        Some(key) => key,
-        // Alt and Shift apply to every character in a single operand.
-        // Keep the action intact for transcripts, e.g. Shift+"hello!".
-        None if !mods.ctrl && token.chars().count() != 1 => {
-            return Ok(Op::ModifiedText(token.to_owned(), mods));
-        }
-        None => {
-            ensure!(token.chars().count() == 1, "invalid key: {token}");
-            Key::typed(token.chars().next().unwrap())
-        }
+    let mut mods = Modifiers {
+        ctrl: first == "Ctrl",
+        alt: first == "Alt",
+        shift: first == "Shift",
     };
-    Ok(Op::Press(key, mods, speed(l)?, count(l)?))
+    ensure!(l.eat('+'), "expected '+' and a key after {first}");
+    if !mods.ctrl {
+        let (arg, quoted) = l.key()?;
+        ensure!(
+            quoted || matches!(arg, "Enter" | "Tab" | "[" | "]") || bare_string(arg),
+            "invalid {first} argument: {arg}"
+        );
+        return Ok(match arg {
+            "Enter" => Op::Press(Key::Enter, mods, None, 1),
+            "Tab" => Op::Press(Key::Tab, mods, None, 1),
+            // Quoting a keyword makes it a valid operand, but the upstream
+            // Alt/Shift handlers only send Enter and Tab for named keys.
+            _ if reserved(arg) => Op::NoKey,
+            _ => Op::ModifiedText(arg.to_owned(), mods),
+        });
+    }
+
+    // Ctrl accepts a chain of modifiers followed by one or more keys.
+    // The last key in the chain is the one sent to the terminal.
+    let mut key = None;
+    loop {
+        let (arg, quoted) = l.key()?;
+        if matches!(arg, "Alt" | "Shift") {
+            ensure!(key.is_none(), "modifiers must precede the key");
+            mods.alt |= arg == "Alt";
+            mods.shift |= arg == "Shift";
+        } else if !quoted
+            && matches!(
+                arg,
+                "Enter" | "Space" | "Backspace" | "Left" | "Right" | "Up" | "Down"
+            )
+        {
+            key = Key::named(arg);
+        } else {
+            ensure!(
+                arg.len() == 1
+                    && (quoted
+                        || bare_string(arg)
+                        || matches!(arg, "-" | "@" | "[" | "]" | "^" | "\\")),
+                "invalid Ctrl argument: {arg}"
+            );
+            if !arg.trim().is_empty() {
+                key = Some(Key::Char(arg.as_bytes()[0] as char));
+            }
+        }
+        if !l.eat('+') {
+            break;
+        }
+    }
+    Ok(key.map_or(Op::NoKey, |key| Op::Press(key, mods, None, 1)))
+}
+
+// Only bare identifiers have string token type without delimiters.
+// For example, 2 is a number, and lowercase s and m are time units.
+fn bare_string(value: &str) -> bool {
+    let mut bytes = value.bytes();
+    (matches!(bytes.next(), Some(b'a'..=b'z' | b'A'..=b'Z'))
+        || (value.starts_with('.') && !value.as_bytes().get(1).is_some_and(u8::is_ascii_digit)))
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b".-_/%".contains(&b))
+        && !reserved(value)
+}
+
+fn reserved(value: &str) -> bool {
+    (value != "Home" && is_command(value))
+        || matches!(
+            value,
+            "s" | "m"
+                | "ms"
+                | "em"
+                | "px"
+                | "true"
+                | "false"
+                | "Shell"
+                | "FontFamily"
+                | "FontSize"
+                | "Width"
+                | "Height"
+                | "Rows"
+                | "Columns"
+                | "LetterSpacing"
+                | "LineHeight"
+                | "PlaybackSpeed"
+                | "Framerate"
+                | "LoopOffset"
+                | "Padding"
+                | "Margin"
+                | "MarginFill"
+                | "WindowBar"
+                | "WindowBarSize"
+                | "BorderRadius"
+                | "CursorBlink"
+                | "TypingSpeed"
+                | "WaitTimeout"
+                | "WaitPattern"
+                | "Theme"
+        )
 }
 
 fn count(l: &mut Lexer<'_>) -> Result<u32> {

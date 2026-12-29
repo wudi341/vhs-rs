@@ -60,9 +60,10 @@ KEYS
     Enter  Space  Tab  Escape  Backspace  Delete  Insert  Home  End
     Up  Down  Left  Right  PageUp  PageDown  ScrollUp  ScrollDown
     ScrollUp and ScrollDown move the viewport by one row per step.
-    Prefix a key with Ctrl+, Alt+ or Shift+. Examples include Ctrl+C,
-    Ctrl+Alt+Left, Ctrl+Shift+P, Shift+Tab and Alt+.
-    Alt+abc and Shift+"hello" apply a modifier to every character.
+    Put Ctrl first in combinations such as Ctrl+C, Ctrl+Alt+Left and
+    Ctrl+Shift+P. Alt+abc and Shift+"hello" apply a modifier to every
+    character. Use Shift+Tab or Alt+Enter for those named keys. Quote
+    digits and time units, for example Shift+"1" and Ctrl+"s".
 
 SETTINGS
     Place Set, Require and Output before the first action. TypingSpeed

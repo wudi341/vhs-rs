@@ -43,15 +43,15 @@ impl Session {
             }
             return Ok(None);
         }
-        let size = PtySize {
-            rows: layout.rows,
-            cols: layout.cols,
-            pixel_width: (layout.cell.w as u16).saturating_mul(layout.cols),
-            pixel_height: (layout.cell.h as u16).saturating_mul(layout.rows),
-        };
-        Self::spawn(cmd, size)
+        Self::spawn(cmd, pty_size(layout))
             .map(Some)
             .with_context(|| format!("failed to start shell {:?}", settings.shell))
+    }
+
+    pub fn resize(&self, layout: Layout) -> Result<()> {
+        self.master
+            .resize(pty_size(layout))
+            .context("failed to resize pseudo-terminal")
     }
 
     pub fn spawn(mut cmd: CommandBuilder, size: PtySize) -> Result<Self> {
@@ -156,6 +156,15 @@ impl Drop for Session {
     }
 }
 
+fn pty_size(layout: Layout) -> PtySize {
+    PtySize {
+        rows: layout.rows,
+        cols: layout.cols,
+        pixel_width: (layout.cell.w as u16).saturating_mul(layout.cols),
+        pixel_height: (layout.cell.h as u16).saturating_mul(layout.rows),
+    }
+}
+
 fn shell(name: &str) -> Result<CommandBuilder> {
     let mut cmd = CommandBuilder::new(if name == "cmd" { "cmd.exe" } else { name });
     let prompt = r"\[\e[38;2;90;86;224m\]> \[\e[0m\]";
@@ -187,19 +196,16 @@ fn shell(name: &str) -> Result<CommandBuilder> {
             "--no-history",
             "--execute",
             concat!(
-                "$env.config.show_banner = false; ",
-                "$env.PROMPT_COMMAND = {'\x1b[38;2;91;86;224m>\x1b[m '}; ",
-                "$env.PROMPT_COMMAND_RIGHT = {''}; $env.PROMPT_INDICATOR = ''",
+                "$env.PROMPT_COMMAND = {'\x1b[;38;2;91;86;224m>\x1b[m '}; ",
+                "$env.PROMPT_COMMAND_RIGHT = {''}",
             ),
         ]),
         "xonsh" => cmd.args([
             "--no-rc",
             "-D",
-            "XONSH_SUPPRESS_WELCOME=True",
-            "-D",
             "XONSH_HISTORY_BACKEND=dummy",
             "-D",
-            "PROMPT={#5B56E0}> {RESET}",
+            "PROMPT=\x1b[;38;2;91;86;224m>\x1b[m ",
         ]),
         "cmd" | "cmd.exe" => cmd.args(["/k", "prompt=^> "]),
         "powershell" | "pwsh" => {

@@ -237,3 +237,53 @@ Sleep 1.15s
     eprintln!("first composed GIF frame, normalized RGBA RMSE {error:.5}");
     assert!(error < 0.035);
 }
+
+/// Check the actual PTY byte stream, including responses to multiple
+/// queries written together. Terminal libraries can differ in the prefix,
+/// terminator, and ordering of these replies even if the screen looks right.
+#[cfg(unix)]
+#[test]
+#[ignore = "set VHS_REFERENCE_BIN to v2.0.1 and install Bash, stty, dd and FFmpeg"]
+fn compare_terminal_replies_from_a_raw_pty() {
+    let reference = PathBuf::from(std::env::var_os("VHS_REFERENCE_BIN").unwrap())
+        .canonicalize()
+        .unwrap();
+    let tape = r#"Output screen.txt
+Set Shell bash Set Rows 8 Set Columns 32 Set TypingSpeed 10ms
+Type "bash probe.sh" Enter
+Wait+Screen@6s /(?m)^PROBE-DONE$/
+Sleep 100ms"#;
+    let probe = r#"set -eu
+stty raw -echo min 0 time 10
+printf '\033[c\033[>c\033[3;5H\033[?6n\033[18t\033[?2048h\033[?2048l'
+printf '\033]4;1;?;1;#abc;1;?\007\033]104;1\007\033]11;?\033\\'
+dd bs=1024 of=replies.bin 2>/dev/null
+stty sane
+printf '\nPROBE-DONE\n'
+"#;
+    let read = |exe: &Path| {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(temp.path().join("probe.sh"), probe).unwrap();
+        fs::write(temp.path().join("probe.tape"), tape).unwrap();
+        let result = Command::new(exe)
+            .current_dir(temp.path())
+            .env("HOME", temp.path())
+            .env("TMPDIR", temp.path())
+            .env("VHS_PUBLISH", "false")
+            .env_remove("PS1")
+            .env_remove("PROMPT_COMMAND")
+            .arg("probe.tape")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{exe:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        fs::read_to_string(temp.path().join("replies.bin")).unwrap()
+    };
+    let expected = read(&reference);
+    assert!(expected.contains("\x1b[?3;5R\x1b[8;8;32t"));
+    assert!(expected.contains("rgb:aaaa/bbbb/cccc\x1b\\"));
+    assert_eq!(read(Path::new(env!("CARGO_BIN_EXE_vhs"))), expected);
+}

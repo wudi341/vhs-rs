@@ -20,13 +20,17 @@ impl<'a> Lexer<'a> {
         self.pos = self.input.len() - self.rest().trim_start_matches([' ', '\t']).len();
     }
 
+    pub fn skip_whitespace(&mut self) {
+        self.pos = self.input.len() - self.rest().trim_start().len();
+    }
+
     pub fn skip_line(&mut self) {
         self.pos += self.rest().find('\n').map_or(self.rest().len(), |i| i + 1);
     }
 
     pub fn next_command(&mut self) -> bool {
         loop {
-            self.pos = self.input.len() - self.rest().trim_start().len();
+            self.skip_whitespace();
             if !self.rest().starts_with('#') {
                 return self.pos < self.input.len();
             }
@@ -69,6 +73,16 @@ impl<'a> Lexer<'a> {
                 Ok(value)
             }
         }
+    }
+
+    pub fn key(&mut self) -> Result<(&'a str, bool)> {
+        let quoted = matches!(self.peek(), Some('"' | '\'' | '`'));
+        let value = if self.eat('@') {
+            "@"
+        } else {
+            self.string("key")?
+        };
+        Ok((value, quoted))
     }
 
     fn delimited(&mut self, delimiter: char) -> Result<&'a str> {

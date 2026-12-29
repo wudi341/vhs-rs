@@ -183,7 +183,16 @@ fn translate(bytes: &[u8], actions: &mut Vec<String>) {
                     .filter(|c| c.is_ascii_alphanumeric() || *c == '.')
                 {
                     input = &input[1..];
-                    format!("Alt+{ch}")
+                    match ch {
+                        '0'..='9' => format!("Alt+\"{ch}\""),
+                        // The upstream lexer reserves these as time units.
+                        // A quoted Alt operand with that value is a no-op.
+                        's' | 'm' => {
+                            actions.push("Escape".into());
+                            format!("Type \"{ch}\"")
+                        }
+                        _ => format!("Alt+{ch}"),
+                    }
                 } else {
                     "Escape".into()
                 }
@@ -239,6 +248,18 @@ fn finish(mut actions: Vec<String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorded_alt_operands_are_portable_tape_tokens() {
+        let mut actions = Vec::new();
+        translate(b"\x1b1\x1b.\x1bs\x1bm", &mut actions);
+        let script = finish(actions);
+        assert_eq!(
+            script,
+            "Alt+\"1\"\nAlt+.\nEscape\nType \"s\"\nEscape\nType \"m\"\n"
+        );
+        crate::tape::parse(std::path::Path::new("keys.tape"), &script).unwrap();
+    }
     fn tape(input: &str) -> String {
         let mut actions = Vec::new();
         translate(input.as_bytes(), &mut actions);

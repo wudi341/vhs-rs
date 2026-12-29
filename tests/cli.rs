@@ -169,6 +169,45 @@ fn unavailable_known_shell_records_empty_unless_required() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("not found"));
 }
 
+#[cfg(windows)]
+#[test]
+fn cmd_conpty_receives_input_and_produces_visible_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let tape = r#"Output shell.gif Output shell.txt
+        Require cmd.exe
+        Set Shell cmd Set Width 900 Set Height 400 Set Padding 10
+        Set FontSize 18 Set TypingSpeed 40ms Set CursorBlink false
+        Env VHS_CHECK "CONPTY-READY"
+        Type "echo %VHS_CHECK%" Enter
+        Wait+Screen@8s /(?m)^CONPTY-READY$/
+        Sleep 200ms"#;
+    success(&stdin(&dir, &["-q"], tape));
+    let text = fs::read_to_string(dir.path().join("shell.txt")).unwrap();
+    assert!(text.lines().any(|s| s == "CONPTY-READY"));
+    assert_eq!(gif_size(&dir.path().join("shell.gif")), (900, 400));
+}
+
+#[test]
+fn a_tape_without_a_visible_sample_reports_no_frames() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("existing.gif");
+    fs::write(&video, b"original").unwrap();
+    for tape in [
+        "Output existing.gif",
+        "Output existing.gif Set Framerate 1 Sleep 10ms",
+        "Output trace.txt Set Framerate 1 Sleep 10ms",
+        "Hide Sleep 100ms",
+    ] {
+        let output = stdin(&dir, &["-q"], tape);
+        assert!(!output.status.success(), "{tape}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains("no frames"), "{tape}: {error}");
+        assert_eq!(fs::read(&video).unwrap(), b"original");
+    }
+    let text = fs::read_to_string(dir.path().join("trace.txt")).unwrap();
+    assert!(text.ends_with(&format!("{}\n", "─".repeat(80))));
+}
+
 #[test]
 fn hiding_skips_ticks_without_restarting_the_recording_clock() {
     let dir = tempfile::tempdir().unwrap();
@@ -211,6 +250,80 @@ fn loop_offset_preserves_original_frame_numbers_across_both_layers() {
             );
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn fractional_playback_selects_the_right_cursor_at_each_gif_timestamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = r##"Output frames/ Output motion.gif
+Set Shell bash Set Width 320 Set Height 90 Set Padding 0 Set FontSize 14
+Set Theme {"background":"#121212","cursorColor":"#ff00ff"}
+Set CursorBlink false Set Framerate 10 Set PlaybackSpeed 1.5 Set LoopOffset 20%
+Type@150ms "        " Sleep 400ms"##;
+    success(&stdin(&dir, &["-q"], script));
+
+    // Use the recording's own cursor layer as ground truth. Independent
+    // runs can receive a PTY echo either side of a sampling boundary.
+    let mut paths: Vec<_> = fs::read_dir(dir.path().join("frames"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("frame-cursor-")
+        })
+        .collect();
+    paths.sort();
+    let samples: Vec<_> = paths
+        .iter()
+        .map(|path| {
+            let file = std::io::BufReader::new(fs::File::open(path).unwrap());
+            let mut png = png::Decoder::new(file).read_info().unwrap();
+            let mut pixels = vec![0; png.output_buffer_size().unwrap()];
+            let info = png.next_frame(&mut pixels).unwrap();
+            assert_eq!((info.width, info.height), (320, 90));
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| p[3] != 0)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert!(samples.windows(2).any(|w| w[0] != w[1]));
+
+    let mut options = gif::DecodeOptions::new();
+    options.set_color_output(gif::ColorOutput::RGBA);
+    let mut gif = options
+        .read_info(fs::File::open(dir.path().join("motion.gif")).unwrap())
+        .unwrap();
+    let mut cursors = vec![false; 320 * 90];
+    let mut j = 0;
+    while let Some(frame) = gif.read_next_frame().unwrap() {
+        assert_eq!(frame.delay, 4);
+        // Recompose partial GIF updates, including transparent holds.
+        let width = usize::from(frame.width);
+        for (i, rgba) in frame.buffer.as_chunks::<4>().0.iter().enumerate() {
+            if rgba[3] != 0 {
+                let x = usize::from(frame.left) + i % width;
+                let y = usize::from(frame.top) + i / width;
+                cursors[y * 320 + x] = rgba[..3] == [255, 0, 255];
+            }
+        }
+        // At 10 Hz and 1.5x, three source samples map to five 40 ms
+        // timestamps. VHS displays the first of a pair of duplicate PTS
+        // at the boundary, then the second until the next timestamp.
+        let source = 3 * (j / 5) + [0, 1, 1, 2, 2][j % 5];
+        assert!(
+            cursors == samples[source],
+            "GIF frame {j}, PNG sample {source}"
+        );
+        j += 1;
+    }
+    let last_pts = (samples.len() - 1) * 2 / 3;
+    assert_eq!(j, 1 + last_pts * 25 / 10);
 }
 
 #[test]
@@ -271,12 +384,13 @@ fn modified_words_and_cursor_modes_send_the_reference_pty_bytes() {
     let dir = tempfile::tempdir().unwrap();
     // The PTY echoes neither the probe nor the user's keys in raw mode.
     // This checks bytes at the program, independently of font rendering.
-    let expected = b"\x1ba\x1bb\x1bcYHSFOO\x1bz\x1bx\x1bOA\x1b[1;5D\x1b[Z\x1ba\x01";
+    let expected = b"\x1ba\x1bb\x1bcYHSFOO\x1bz\x1bx\x1bOA\x1b[1;5D\x1b[Z\x1ba\x01\x02\x1b\x1a!+";
     let script = format!(
         r#"Output trace.txt Set Shell bash Set TypingSpeed 8ms
 Type@0ms "stty raw -echo min 0 time 30; printf '\033[>9u\033[?1h\r\nREADY\r\n'; dd bs=1 count={} of=keys.bin 2>/dev/null; stty sane; echo DONE" Enter
 Wait+Screen@5s /(?m)^READY$/
 Alt+abc Shift+yhs Shift+"foo" Alt+"zx" Up Ctrl+Left Shift+Tab Alt+a Ctrl+A
+Ctrl+A+B Ctrl+Alt+Y+Z Ctrl+Alt Ctrl+"2" Ctrl+"?" Shift+"1" Shift+"="
 Wait+Screen@5s /(?m)^DONE$/
 "#,
         expected.len()
@@ -289,18 +403,16 @@ Wait+Screen@5s /(?m)^DONE$/
 #[test]
 fn recording_a_transcript_does_not_change_shell_completion_candidates() {
     let dir = tempfile::tempdir().unwrap();
+    // Match .tmp* without typing the literal prefix. A snapshot can arrive
+    // after "p" and before "*", even if both have already been sent.
     let tape = r#"Output capture.txt Set Shell bash Set TypingSpeed 5ms
-        Type 'printf "candidate=%s\n" .tmp*' Enter
-        Wait+Screen@3s /(?m)^candidate=\.tmp\*$/
-        Type "cd ." Tab@80ms 2 Sleep 80ms"#;
+        Type 'printf "candidate=%s\n" .tm[p]*' Enter
+        Wait+Screen@3s /(?m)^candidate=\.tm\[p\]\*$/
+        Type "echo ." Tab@80ms 2 Sleep 80ms"#;
     success(&stdin(&dir, &["-q"], tape));
     let text = fs::read_to_string(dir.path().join("capture.txt")).unwrap();
-    assert!(text.contains("\ncandidate=.tmp*\n"));
-    assert!(
-        !text
-            .lines()
-            .any(|line| line.contains(".tmp") && !line.contains(".tmp*"))
-    );
+    assert!(text.contains("\ncandidate=.tm[p]*\n"));
+    assert!(!text.contains(".tmp"), "{text}");
 }
 
 #[cfg(unix)]
@@ -331,10 +443,39 @@ Sleep 100ms"#;
 
 #[cfg(unix)]
 #[test]
+fn bash_sees_startup_size_then_tape_size_and_stops_echoing_after_exit() {
+    if which::which("stty").is_err() || which::which("bash").is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let tape = r#"Output trace.txt
+Set Shell bash Set Columns 56 Set Rows 9 Set TypingSpeed 8ms
+Env PROMPT_COMMAND "test -f startup || stty size > startup"
+Env PS1 "custom$ " Env TERM dumb Env COLORTERM 256color
+Type "stty size" Enter Wait+Screen@3s /(?m)^9 56$/
+Type "echo $COLORTERM $TERM" Enter
+Wait+Screen@3s /(?m)^256color xterm-256color$/
+Type "exit" Enter Sleep 250ms Type "typed after exit" Sleep 80ms
+"#;
+    success(&stdin(&dir, &["-q"], tape));
+    assert_eq!(
+        fs::read_to_string(dir.path().join("startup"))
+            .unwrap()
+            .trim(),
+        "24 80"
+    );
+    let text = fs::read_to_string(dir.path().join("trace.txt")).unwrap();
+    assert!(text.contains("custom$ stty size\n9 56\n"));
+    assert!(!text.contains("typed after exit"));
+}
+
+#[cfg(unix)]
+#[test]
 fn editing_copy_paste_hide_show_and_wait_timeout() {
     let dir = tempfile::tempdir().unwrap();
     let input = r#"Output text.test Set Shell bash Set TypingSpeed 10ms
-Hide Type "echo HIDDEN" Enter Wait Ctrl+L Show
+Hide Type "echo HIDDEN" Enter Wait Ctrl+L
+Wait+Screen@2s /\A>\n*\z/ Show
 Copy "echo axc" Paste Left Backspace Type "b" Right Enter
 Wait+Screen@2s /\nabc\n/
 Sleep .05"#;
@@ -515,10 +656,15 @@ Wait+Line />$/
         let text = fs::read_to_string(dir.path().join("test.txt")).unwrap();
         let sep = "─".repeat(80) + "\n";
         let last = text.split_terminator(&sep).last().unwrap().trim();
-        assert!(
-            last.ends_with("> echo READY123\nREADY123\n>"),
-            "{shell}: {last:?}"
-        );
+        // Modern Nushell appends its own prompt indicator to the prompt
+        // command supplied by VHS. Verify both the input and return prompt.
+        let prompt = if shell == "nu" && last.ends_with("> >") {
+            "> >"
+        } else {
+            ">"
+        };
+        let expected = format!("{prompt} echo READY123\nREADY123\n{prompt}");
+        assert!(last.ends_with(&expected), "{shell}: {last:?}");
     }
 }
 

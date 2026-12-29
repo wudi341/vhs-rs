@@ -14,6 +14,19 @@ fn time(raw: &str) -> String {
     format!("{value}{unit}")
 }
 
+fn key_arguments(f: &mut fmt::Formatter<'_>, tail: &str) -> fmt::Result {
+    let mut lexer = Lexer::new(tail);
+    lexer.eat('+');
+    loop {
+        let (key, _) = lexer.key().map_err(|_| fmt::Error)?;
+        f.write_str(key)?;
+        if !lexer.eat('+') {
+            return Ok(());
+        }
+        f.write_str(" ")?;
+    }
+}
+
 impl fmt::Display for Command {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut parts = self.text.splitn(2, |c: char| {
@@ -60,9 +73,8 @@ impl fmt::Display for Command {
             Op::Type(text, d) => write!(f, "{}{text}", delay(d.is_some())),
             Op::ModifiedText(text, _) => f.write_str(text),
             Op::Copy(text) => f.write_str(text),
-            Op::Press(_, m, ..) if m.ctrl || m.shift || m.alt => {
-                f.write_str(&tail.trim_start_matches('+').replace('+', " "))
-            }
+            Op::NoKey => key_arguments(f, tail),
+            Op::Press(_, m, ..) if m.ctrl || m.shift || m.alt => key_arguments(f, tail),
             Op::Press(_, _, d, n) | Op::Scroll(_, d, n) => write!(f, "{}{n}", delay(d.is_some())),
             Op::Wait {
                 screen,

@@ -19,6 +19,50 @@ use crate::timeline::Timeline;
 const POLL: Duration = Duration::from_millis(25);
 const READY_QUIET: Duration = Duration::from_millis(100);
 
+/// The PTY sampler starts at the first visible command. A late wake-up
+/// captures the screen once. The contents of missed samples are unknown.
+struct SampleClock {
+    interval: Duration,
+    next: Option<Instant>,
+    sampled: bool,
+}
+
+impl SampleClock {
+    fn new(fps: u32) -> Self {
+        Self {
+            interval: Duration::from_secs(1) / fps,
+            next: None,
+            sampled: false,
+        }
+    }
+
+    // An initial Hide precedes the clock. Later Hide commands skip samples
+    // while keeping their phase, including for screenshots taken while hidden.
+    fn next_tick(&self, now: Instant) -> Instant {
+        let Some(next) = self.next else {
+            return now + self.interval;
+        };
+        if now < next {
+            return next;
+        }
+        let phase = (now - next).as_nanos() % self.interval.as_nanos();
+        now + (self.interval - Duration::from_nanos(phase as u64))
+    }
+
+    fn resume(&mut self, now: Instant) {
+        self.next = Some(self.next_tick(now));
+    }
+
+    fn sample_due(&mut self, now: Instant) -> bool {
+        if self.next.is_none_or(|tick| tick > now) {
+            return false;
+        }
+        self.next = Some(now + self.interval);
+        self.sampled = true;
+        true
+    }
+}
+
 pub fn record(plan: &Plan, layout: Layout, quiet: bool) -> Result<Timeline> {
     let s = &plan.settings;
     // A NamedTempFile in the output directory appears in shell completions
@@ -29,26 +73,45 @@ pub fn record(plan: &Plan, layout: Layout, quiet: bool) -> Result<Timeline> {
         .text
         .as_deref()
         .map(|path| (path, tempfile::spooled_tempfile(256 * 1024)));
+    // VHS starts the shell on an 80x24 terminal, then resizes it after
+    // the prompt is ready. Banners and line editors observe both sizes.
+    let initial = if s.shell == "osh" {
+        // OSH can abort its first interactive read on SIGWINCH.
+        layout
+    } else {
+        Layout {
+            cols: 80,
+            rows: 24,
+            ..layout
+        }
+    };
     let mut r = Recorder {
         plan,
-        session: Session::launch(s, layout, quiet)?,
-        term: Terminal::new(layout, s.theme.clone(), s.blink),
+        session: Session::launch(s, initial, quiet)?,
+        term: Terminal::new(initial, s.theme.clone(), s.blink),
         timeline: Timeline::default(),
         last: None,
         visible: true,
-        prelude: matches!(
-            plan.actions.first().map(|c| &c.op),
-            Some(Op::Visible(false))
-        ),
         capture: plan.outputs.has_frames(),
-        interval: Duration::from_secs_f64(1.0 / f64::from(s.fps)),
-        next: Instant::now(),
+        clock: SampleClock::new(s.fps),
         typing: s.typing,
         clipboard: None,
         local_copy: None,
     };
     r.ready()?;
-    r.next = Instant::now() + r.interval;
+    if (initial.cols, initial.rows) != (layout.cols, layout.rows) {
+        let reply = r.term.resize_after_startup(layout);
+        if let Some(session) = &mut r.session {
+            session.resize(layout)?;
+            session.write(reply.as_bytes())?;
+        }
+    }
+    if !matches!(
+        plan.actions.first().map(|c| &c.op),
+        Some(Op::Visible(false))
+    ) {
+        r.clock.resume(Instant::now());
+    }
     for command in &plan.actions {
         plan.check()?;
         if !quiet {
@@ -62,25 +125,23 @@ pub fn record(plan: &Plan, layout: Layout, quiet: bool) -> Result<Timeline> {
             writeln!(file, "{}\n{}", r.term.screen(), "─".repeat(80))?;
         }
     }
-    if r.capture && r.timeline.runs.is_empty() && r.visible {
-        r.delay(r.interval)?;
-    }
     // Give immediately submitted commands a chance to finish, without adding
     // a delay to the final recording or revealing hidden cleanup actions.
     r.visible = false;
     if r.session.as_ref().is_some_and(|s| !s.eof) {
         r.delay(Duration::from_millis(100))?;
     }
-    ensure!(
-        !r.capture || !r.timeline.runs.is_empty(),
-        "no visible frames to record"
-    );
-    if let Some((path, mut file)) = transcript {
+    if let Some((path, mut file)) = transcript
+        && file.stream_position()? != 0
+    {
         file.rewind()?;
         let output = Staged::new(path)?;
         io::copy(&mut file, &mut output.file()?)?;
         output.commit()?;
     }
+    // VHS reports a missing sample even for text-only tapes, after writing
+    // the visible command snapshots. Do not invent a final video frame.
+    ensure!(r.clock.sampled, "no frames");
     r.timeline.rotate(s.offset);
     Ok(r.timeline)
 }
@@ -92,10 +153,8 @@ struct Recorder<'a> {
     timeline: Timeline,
     last: Option<(usize, Arc<Snapshot>)>,
     visible: bool,
-    prelude: bool,
     capture: bool,
-    interval: Duration,
-    next: Instant,
+    clock: SampleClock,
     typing: Duration,
     clipboard: Option<Clipboard>,
     local_copy: Option<String>,
@@ -152,12 +211,9 @@ impl Recorder<'_> {
     }
 
     fn sample(&mut self, now: Instant) -> Result<()> {
-        if self.capture && self.visible {
-            while self.next <= now {
-                let frame = self.snapshot(self.next)?;
-                self.timeline.push(frame);
-                self.next += self.interval;
-            }
+        if self.visible && self.clock.sample_due(now) && self.capture {
+            let frame = self.snapshot(now)?;
+            self.timeline.push(frame);
         }
         Ok(())
     }
@@ -187,7 +243,7 @@ impl Recorder<'_> {
                 return Ok(());
             }
             let until = if self.visible && self.capture {
-                deadline.min(self.next)
+                deadline.min(self.clock.next.unwrap_or(deadline))
             } else {
                 deadline
             };
@@ -237,22 +293,8 @@ impl Recorder<'_> {
         Ok(())
     }
 
-    // An initial Hide precedes the start of the recorder. Later Hide
-    // commands skip samples but keep the same clock, including screenshots.
-    // Jump directly over any number of hidden ticks without accumulating drift.
-    fn next_tick(&self, now: Instant) -> Instant {
-        if self.prelude {
-            return now + self.interval;
-        }
-        if now < self.next {
-            return self.next;
-        }
-        let phase = (now - self.next).as_nanos() % self.interval.as_nanos();
-        now + (self.interval - Duration::from_nanos(phase as u64))
-    }
-
     fn screenshot(&mut self, path: &Path) -> Result<()> {
-        let when = self.next_tick(Instant::now());
+        let when = self.clock.next_tick(Instant::now());
         self.advance(when, None)?;
         let snapshot = self.snapshot(when)?;
         self.timeline.shots.push((path.to_owned(), snapshot));
@@ -268,6 +310,7 @@ impl Recorder<'_> {
                 self.type_text(text, Modifiers::default(), speed.unwrap_or(self.typing))?
             }
             Op::ModifiedText(text, mods) => self.type_text(text, *mods, Duration::ZERO)?,
+            Op::NoKey => {}
             Op::Press(key, mods, speed, count) => {
                 let default = if mods.ctrl || (!mods.alt && !mods.shift) {
                     self.typing
@@ -303,8 +346,7 @@ impl Recorder<'_> {
             }
             Op::Visible(visible) => {
                 if *visible && !self.visible {
-                    self.next = self.next_tick(Instant::now());
-                    self.prelude = false;
+                    self.clock.resume(Instant::now());
                 }
                 self.visible = *visible;
             }
@@ -330,5 +372,29 @@ impl Recorder<'_> {
             _ => unreachable!("only recording actions remain after planning"),
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sampling_skips_missed_frames_after_a_stall() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut clock = SampleClock::new(50);
+        assert!(!clock.sample_due(at(1000)));
+        clock.resume(at(1000));
+        assert!(!clock.sample_due(at(1019)));
+        assert!(clock.sample_due(at(1020)));
+        assert!(clock.sample_due(at(1443)));
+        assert!(!clock.sample_due(at(1443)));
+        assert!(!clock.sample_due(at(1462)));
+        assert!(clock.sample_due(at(1463)));
+        // A hidden interval maintains the 20 ms phase of the last tick.
+        clock.resume(at(30_001));
+        assert!(!clock.sample_due(at(30_002)));
+        assert!(clock.sample_due(at(30_003)));
     }
 }

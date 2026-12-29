@@ -16,6 +16,59 @@ fn modifiers_can_apply_to_a_whole_string_in_one_action() {
 }
 
 #[test]
+fn ctrl_chains_use_the_last_key_and_keep_operand_quoting_out_of_logs() {
+    let cmds =
+        parse_str(r#"Ctrl+Alt+Y+Z Ctrl+Shift+Shift+Left Ctrl+Alt Ctrl+"+" Shift+"1" Alt+"Space""#)
+            .unwrap();
+    assert!(matches!(cmds[0].op, Op::Press(Key::Char('Z'), m, ..) if m.ctrl && m.alt));
+    assert!(matches!(cmds[1].op, Op::Press(Key::Left, m, ..) if m.ctrl && m.shift));
+    assert!(matches!(cmds[2].op, Op::NoKey));
+    assert_eq!(cmds[3].to_string(), "Ctrl +");
+    assert_eq!(cmds[4].to_string(), "Shift 1");
+    assert!(matches!(cmds[5].op, Op::NoKey));
+    for input in [
+        "Ctrl+2",
+        "Alt+2",
+        "Shift+1",
+        "Ctrl+s",
+        "Ctrl+?",
+        "Ctrl+Tab",
+        "Ctrl+\"é\"",
+        "Alt+Up",
+        "Alt+Ctrl+x",
+        "Ctrl+C 2",
+        "Shift+Tab@10ms",
+    ] {
+        assert!(parse_str(input).is_err(), "{input}");
+    }
+    for input in [
+        r#"Ctrl+"2""#,
+        r#"Alt+"2""#,
+        r#"Ctrl+"s""#,
+        r#"Alt+"é""#,
+        "Ctrl+@",
+        "Ctrl+\\",
+    ] {
+        assert!(parse_str(input).is_ok(), "{input}");
+    }
+}
+
+#[test]
+fn type_and_copy_accept_continuation_strings_on_the_next_line() {
+    let commands = parse_str(
+        "Type 'Running ./example'\r\n...\nEnter\nCopy\n'one'\n  two\n'Enter' # end\nPaste",
+    )
+    .unwrap();
+    assert_eq!(commands.len(), 4);
+    assert!(matches!(&commands[0].op, Op::Type(s, _) if s == "Running ./example ..."));
+    assert_eq!(commands[1].at.line, 3);
+    assert!(matches!(&commands[2].op, Op::Copy(s) if s=="one two Enter"));
+    assert_eq!(commands[3].at.line, 8);
+    assert!(parse_str("Type 123").is_err());
+    assert!(parse_str("Type part # comment\n'next'").is_err());
+}
+
+#[test]
 fn compact_timing_and_raw_text() {
     assert!(
         matches!(&parse_str("Type@0 hello").unwrap()[0].op,Op::Type(t,Some(d)) if t=="hello" && d.is_zero())

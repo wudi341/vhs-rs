@@ -14,6 +14,10 @@ VHS-RS 是独立实现的 Rust 项目。命令名、Tape 语法和终端行为�
 
 主题文件 SHA-256 为 `a876676821391669c3074c1c6b2513e43f85d8e353366c1fb52e42e1fbdf20d0`。字体文件 SHA-256 为 `54bf827eb99404e8f430c330ad30f063334f637eba0109b6a18d4f566a8e9dd8`。
 
+## 终端协议对照
+
+设备属性、颜色、光标与模式查询的兼容性测试使用了 VHS v2.0.1 的实际回复，并参考了其终端实现 [cvt v1.0.1](https://pkg.go.dev/charm.land/cvt@v1.0.1) 和 [x/ansi v0.12.1](https://pkg.go.dev/github.com/charmbracelet/x/ansi@v0.12.1)。两者均未链接到 Rust 可执行程序。仓库附有 cvt 的 [Apache 2.0 许可](licenses/CVT-Apache-2.0.txt) 和 [NOTICE](licenses/CVT-NOTICE.txt)，以及 x/ansi 的 [MIT 许可](licenses/ANSI-MIT.txt)。
+
 ## Rust 依赖
 
 [依赖许可文本](licenses/DEPENDENCIES.txt) 列出锁定依赖图中的包、版本和选用的许可，涵盖所有目标平台和构建特性。实际链接的组件因平台与特性而异。主要组件包括 Alacritty Terminal、portable-pty、fontdb、Swash、gif、png、Clap、arboard 和 russh。
