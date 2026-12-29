@@ -1,5 +1,3 @@
-use std::io::{self, Read, Write};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
@@ -8,11 +6,19 @@ use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system}
 
 use crate::{config::Settings, layout::Layout};
 
+#[cfg(unix)]
+mod unix;
+#[cfg(unix)]
+use unix::Stream;
+#[cfg(not(unix))]
+mod pipe;
+#[cfg(not(unix))]
+use pipe::Stream;
+
 pub struct Session {
     pub master: Box<dyn MasterPty + Send>,
     child: Box<dyn Child + Send + Sync>,
-    writer: Box<dyn Write + Send>,
-    output: Receiver<io::Result<Vec<u8>>>,
+    stream: Stream,
     pub eof: bool,
 }
 
@@ -59,36 +65,13 @@ impl Session {
         let pair = native_pty_system()
             .openpty(size)
             .context("could not open pseudo-terminal")?;
-        let mut reader = pair.master.try_clone_reader()?;
-        let writer = pair.master.take_writer()?;
+        let stream = Stream::new(&*pair.master)?;
         let child = pair.slave.spawn_command(cmd)?;
         drop(pair.slave);
-        // Backpressure keeps a fast producer from exhausting memory. Only the
-        // recorder interacts with the emulator, including its automatic replies.
-        let (tx, output) = mpsc::sync_channel(32);
-        thread::spawn(move || {
-            let mut buffer = [0; 32768];
-            loop {
-                match reader.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        if tx.send(Ok(buffer[..n].to_vec())).is_err() {
-                            break;
-                        }
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(e) => {
-                        let _ = tx.send(Err(e));
-                        break;
-                    }
-                }
-            }
-        });
         Ok(Self {
             master: pair.master,
             child,
-            writer,
-            output,
+            stream,
             eof: false,
         })
     }
@@ -109,38 +92,50 @@ impl Session {
             return;
         }
         // Let the shell reap its foreground job before hanging up the shell.
-        if killpg(Pid::from_raw(group), Signal::SIGHUP).is_ok() {
+        for signal in [Signal::SIGHUP, Signal::SIGKILL] {
+            if self.master.process_group_leader() != Some(group)
+                || killpg(Pid::from_raw(group), signal).is_err()
+            {
+                return;
+            }
             for _ in 0..10 {
                 if self.master.process_group_leader() != Some(group) {
-                    break;
+                    return;
                 }
                 thread::sleep(Duration::from_millis(5));
             }
         }
     }
 
-    pub fn read(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>> {
+    pub fn read(&mut self, timeout: Duration) -> Result<Option<&[u8]>> {
         if self.eof {
             thread::sleep(timeout);
             return Ok(None);
         }
-        match self.output.recv_timeout(timeout) {
-            Ok(result) => result.map(Some).context("failed to read PTY output"),
-            Err(RecvTimeoutError::Timeout) => Ok(None),
-            Err(RecvTimeoutError::Disconnected) => {
+        match self
+            .stream
+            .read(timeout)
+            .context("failed to read PTY output")?
+        {
+            Some([]) => {
                 self.eof = true;
                 Ok(None)
             }
+            result => Ok(result),
         }
     }
 
     pub fn write(&mut self, bytes: &[u8]) -> Result<()> {
         if !bytes.is_empty() && !self.eof {
-            self.writer
-                .write_all(bytes)
+            self.stream
+                .write(bytes)
                 .context("failed to send terminal input")?;
-            self.writer.flush()?;
         }
+        Ok(())
+    }
+
+    pub fn finish_input(&self) -> Result<()> {
+        anyhow::ensure!(!self.stream.pending(), "terminal input was not consumed");
         Ok(())
     }
 }

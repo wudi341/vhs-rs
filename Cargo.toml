@@ -39,7 +39,7 @@ tokio = { version = "1", features = ["rt", "macros", "fs", "io-util", "net", "sy
 which = "8"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.32", features = ["poll", "process", "signal", "term"] }
+nix = { version = "0.32", features = ["fs", "poll", "process", "signal", "term"] }
 
 [profile.release]
 lto = "thin"

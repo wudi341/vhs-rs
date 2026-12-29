@@ -103,7 +103,7 @@ pub fn record(shell: Option<String>) -> Result<()> {
             Err(mpsc::TryRecvError::Empty) => {}
         }
         if let Some(bytes) = session.read(Duration::from_millis(8))? {
-            stderr.write_all(&bytes)?;
+            stderr.write_all(bytes)?;
             stderr.flush()?;
         }
     }

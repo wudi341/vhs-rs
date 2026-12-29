@@ -957,6 +957,7 @@ fn interrupt_after_start(mut child: std::process::Child, dir: &TempDir) {
 fn interrupt_reaps_jobs_and_preserves_existing_files() {
     for command in [
         "sh -c 'echo $$ > job.pid; exec sleep 30'",
+        "sh -c 'trap \"\" HUP; echo $$ > job.pid; exec sleep 30'",
         "sleep 30 & echo $! > job.pid; wait",
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -971,12 +972,71 @@ fn interrupt_reaps_jobs_and_preserves_existing_files() {
             .unwrap();
         writeln!(
             child.stdin.take().unwrap(),
-            "Output record.gif\nSet TypingSpeed 0ms\nType \"{command}\"\nEnter\nSleep 35s"
+            "Output record.gif\nSet TypingSpeed 0ms\nType `{command}`\nEnter\nSleep 35s"
         )
         .unwrap();
         interrupt_after_start(child, &dir);
         assert_eq!(fs::read(&target).unwrap(), b"previous");
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn interrupt_reaps_a_job_while_its_input_is_full() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("record.gif");
+    fs::write(&target, b"previous").unwrap();
+    // Publish the PID only after the recorder has had time to fill the PTY.
+    let tape = format!(
+        r#"Output record.gif Set TypingSpeed 0ms
+        Type "stty raw -echo; sh -c 'echo READY; sleep 0.8; echo $$ > job.pid; exec sleep 10'"
+        Enter Wait+Screen@5s /(?m)^READY$/
+        Type "{}" Sleep 10s"#,
+        "x".repeat(64 * 1024)
+    );
+    fs::write(dir.path().join("blocked.tape"), tape).unwrap();
+    let child = vhs(&dir)
+        .args(["-q", "blocked"])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    interrupt_after_start(child, &dir);
+    assert_eq!(fs::read(&target).unwrap(), b"previous");
+}
+
+#[cfg(unix)]
+#[test]
+fn backpressure_keeps_the_entire_input_in_order_and_observes_timeouts() {
+    if which::which("python3").is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("reader.py"),
+        r#"import sys, signal, time, tty
+signal.alarm(12)
+tty.setraw(0)
+print('READY', end='\r\n', flush=True)
+time.sleep(float(sys.argv[1]))
+expected = b'0123456789abcdef' * 4096
+assert sys.stdin.buffer.read(len(expected)) == expected
+print('RECEIVED', end='\r\n', flush=True)"#,
+    )
+    .unwrap();
+    let run = |pause, timeout| {
+        let tape = format!(
+            r#"Output trace.txt Set Shell bash Set TypingSpeed 0ms
+            Type "exec python3 -I reader.py {pause}" Enter Wait+Screen@5s /(?m)^READY$/
+            Type "{}" Wait+Screen@{timeout} /(?m)^RECEIVED$/"#,
+            "0123456789abcdef".repeat(4096)
+        );
+        stdin(&dir, &["-q"], &tape)
+    };
+    success(&run(0.5, "8s"));
+    let output = run(8., "200ms");
+    assert!(!output.status.success());
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(message.contains("timeout waiting for Screen"), "{message}");
 }
 
 #[cfg(target_os = "linux")]

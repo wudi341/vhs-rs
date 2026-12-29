@@ -135,8 +135,13 @@ pub fn record(plan: &Plan, layout: Layout, quiet: bool) -> Result<Timeline> {
     // Give immediately submitted commands a chance to finish, without adding
     // a delay to the final recording or revealing hidden cleanup actions.
     r.visible = false;
-    if executed.is_ok() && r.session.as_ref().is_some_and(|s| !s.eof) {
-        r.delay(Duration::from_millis(100))?;
+    if executed.is_ok() {
+        if r.session.as_ref().is_some_and(|s| !s.eof) {
+            r.delay(Duration::from_millis(100))?;
+        }
+        if let Some(session) = &r.session {
+            session.finish_input()?;
+        }
     }
     // The reference writes each completed visible action, even if a later
     // Wait times out. Commit those snapshots without saving a partial movie.
@@ -205,10 +210,12 @@ impl Recorder<'_> {
             std::thread::sleep(timeout);
             return Ok(false);
         };
-        let bytes = session.read(timeout)?;
-        let reply = self.term.feed(bytes.as_deref().unwrap_or_default());
+        let Some(bytes) = session.read(timeout)? else {
+            return Ok(false);
+        };
+        let reply = self.term.feed(bytes);
         session.write(reply.as_bytes())?;
-        Ok(bytes.is_some())
+        Ok(true)
     }
 
     fn snapshot(&mut self, now: Instant) -> Result<usize> {
@@ -294,16 +301,20 @@ impl Recorder<'_> {
         // Even at zero delay, VHS sends one key at a time. Combining a
         // whole word in one PTY write can turn "home" into a Home event
         // in a readline-style editor and prevents mode changes mid-input.
-        let mut chars = text.chars();
-        while let Some(c) = chars.next() {
+        // When sharing a core, each voluntary yield can cost a full time
+        // slice. Give short words a chance to reach the editor one key at a
+        // time, but bound the number of handoffs during a large paste.
+        let stride = text.len().div_ceil(32);
+        let mut next_yield = 0;
+        for (offset, c) in text.char_indices() {
             self.send(Key::typed(c), mods)?;
-            // Give the reader a chance to consume this key before the next
-            // one, without charging a fixed delay to the recording clock.
             if delay.is_zero()
-                && !chars.as_str().is_empty()
+                && offset >= next_yield
+                && offset + c.len_utf8() < text.len()
                 && self.session.as_ref().is_some_and(|s| !s.eof)
             {
                 std::thread::yield_now();
+                next_yield = offset + stride;
             }
             self.delay(delay)?;
         }
