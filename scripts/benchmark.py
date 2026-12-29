@@ -57,22 +57,33 @@ CASES = {"version": ["-v"], "validate": ["-q", "validate", "benchmark.tape"],
          "redraw": ["-q", "redraw.tape"]}
 
 
-def tree_rss(pid, existing):
-    """Resident KiB of the recorder and live descendants. Shared pages count per process."""
+def tree_memory(pid, existing):
+    """Main RSS, tree RSS and proportional memory in KiB, for live processes only."""
     parents = {}
     for name in set(os.listdir("/proc")) - existing:
         if name.isdecimal():
             try:
                 fields = Path("/proc", name, "stat").read_bytes().rsplit(b") ", 1)[1].split()
-                parents[int(name)] = int(fields[1]), int(fields[21])
+                parents[int(name)] = int(fields[1])
             except (OSError, IndexError):
                 continue  # The process may have exited between enumeration and read.
     tree = {pid}
-    while children := {p for p, (ppid, _) in parents.items() if ppid in tree} - tree:
+    while children := {p for p, ppid in parents.items() if ppid in tree} - tree:
         tree.update(children)
-    pages = sum(parents.get(p, (0, 0))[1] for p in tree)
-    kib = os.sysconf("SC_PAGE_SIZE") // 1024
-    return parents.get(pid, (0, 0))[1] * kib, pages * kib
+    main = rss = pss = 0
+    for member in tree:
+        try:
+            lines = Path("/proc", str(member), "smaps_rollup").read_bytes().splitlines()
+        except (FileNotFoundError, ProcessLookupError):
+            continue  # This process exited after we collected the parent IDs.
+        if not lines:
+            continue
+        values = {k: int(v) for k, v, *_ in map(bytes.split, lines) if k in (b"Rss:", b"Pss:")}
+        rss += values[b"Rss:"]
+        pss += values[b"Pss:"]
+        if member == pid:
+            main = values[b"Rss:"]
+    return main, rss, pss
 
 
 def verify_gif(path):
@@ -100,7 +111,8 @@ def run(exe, case, monitor):
                    GOMAXPROCS=str(len(affinity)))
         media = case in ("paced", "redraw")
         existing = set(os.listdir("/proc")) if media else set()
-        main_peak = tree_peak = marker = None
+        main_peak = tree_peak = pss_peak = marker = None
+        samples = 0
         with (root / "log").open("wb") as log:
             start = time.monotonic_ns()
             child = subprocess.Popen([exe, *CASES[case]], env=env, cwd=root, stdin=subprocess.DEVNULL,
@@ -115,9 +127,11 @@ def run(exe, case, monitor):
                     poll.register(fd, select.POLLIN)
                     while True:
                         if media:
-                            main_rss, total_rss = tree_rss(child.pid, existing)
+                            main_rss, total_rss, total_pss = tree_memory(child.pid, existing)
+                            samples += bool(main_rss)
                             main_peak = max(main_peak or 0, main_rss)
                             tree_peak = max(tree_peak or 0, total_rss)
+                            pss_peak = max(pss_peak or 0, total_pss)
                         looking = case == "first_command" and marker is None
                         if looking and (root / "ready").exists():
                             marker = (time.monotonic_ns() - start) / 1e6
@@ -138,12 +152,13 @@ def run(exe, case, monitor):
             raise RuntimeError((root / "log").read_text(errors="replace")[-500:])
         if case == "first_command" and (marker is None or (root / "ready").read_text().strip() != "ok"):
             raise ValueError("first shell command did not produce a marker")
-        if media and not main_peak:
-            raise RuntimeError("process RSS was unavailable")
+        if media and not samples:
+            raise RuntimeError("no memory samples, check access to /proc/<pid>/smaps_rollup")
         frames, duration, size = verify_gif(root / "out/benchmark.gif") if media else (None,) * 3
         return dict(wall_ms=round(wall, 3), cpu_ms=round(1000 * (usage.ru_utime + usage.ru_stime), 3),
                     first_ms=round(marker, 3) if marker else None, main_peak_kib=main_peak,
-                    tree_peak_kib=tree_peak, frames=frames, duration_ms=duration, bytes=size,
+                    tree_peak_kib=tree_peak, tree_peak_pss_kib=pss_peak, memory_samples=samples or None,
+                    frames=frames, duration_ms=duration, bytes=size,
                     frames_per_s=round(frames * 1000 / wall, 3) if media else None,
                     redraws_per_s=round(STEPS * 1000 / wall, 3) if case == "redraw" else None)
 
