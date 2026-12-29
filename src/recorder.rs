@@ -319,9 +319,22 @@ impl Recorder<'_> {
     }
 
     fn screenshot(&mut self, path: &Path) -> Result<()> {
-        let when = self.clock.next_tick(Instant::now());
-        self.advance(when)?;
-        let snapshot = self.snapshot(when)?;
+        let snapshot = if self.visible && self.capture {
+            // A visible screenshot is the next video sample itself. The PTY
+            // may wake late, even in a different phase of the cursor blink.
+            let due = self.clock.next.context("inactive recording clock")?;
+            self.advance(due)?;
+            self.timeline
+                .runs
+                .last()
+                .context("missing screenshot frame")?
+                .frame
+        } else {
+            // A hidden or standalone screenshot has no associated video
+            // sample. Capture the state at wake-up, without adding a frame.
+            self.advance(self.clock.next_tick(Instant::now()))?;
+            self.snapshot(Instant::now())?
+        };
         self.timeline.shots.push((path.to_owned(), snapshot));
         Ok(())
     }
