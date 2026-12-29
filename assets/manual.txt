@@ -7,6 +7,8 @@ SYNOPSIS
     vhs [-q] [-o file.gif] [-p] [file.tape | -]
     vhs new name
     vhs validate file.tape ...
+    vhs manual
+    vhs completion bash|fish|powershell|zsh
     vhs themes [--markdown]
     vhs record [-s shell] > session.tape
     vhs publish file.gif
@@ -14,14 +16,19 @@ SYNOPSIS
 
 DESCRIPTION
     A tape runs real commands on the local machine. Inspect every tape and
-    included file before running it. With no file, vhs reads standard input.
+    included file before running it. With no filename, pipe a tape to vhs
+    or run vhs in a terminal for usage. The validate command reads Source
+    files and checks syntax without starting the shell.
     The .tape suffix is optional when recording. Paths are relative to the
     current working directory. A # outside a string starts a comment.
+    GIF and PNG use the built-in renderer. MP4, WebM and non-PNG margin
+    images require FFmpeg on PATH.
 
 OPTIONS
     -o, --output PATH    Replace the tape's video destinations. Repeat this
                          option or separate paths with commas. The formats
-                         are .gif, .mp4 and .webm.
+                         are .gif, .mp4 and .webm. This also replaces frame
+                         directories. Text output and screenshots remain.
     -p, --publish        Upload the resulting GIF to vhs.charm.sh.
     -q, --quiet          Suppress progress. Errors still go to stderr.
     -v, --version        Print version information.
@@ -41,6 +48,8 @@ TAPE
     quotes, double quotes or backticks. Backslashes in text are literal.
     A time is a decimal number in seconds or with suffix ms, s or m.
     Spaces before a unit are optional. An @time overrides a key delay.
+    Type and Copy join consecutive string operands with spaces, even
+    across line breaks. Quote paths, numeric strings and reserved words.
 
     Require PROGRAM      Check for an executable on PATH before recording.
     Source PATH.tape     Insert commands except Output. Do not nest Source.
@@ -50,7 +59,10 @@ TAPE
     Wait[+Line|+Screen][@time] [/pattern/]
                          Match the cursor line or visible screen. The
                          defaults are Line, 15s and />$/. Escape / as \/.
-    Hide                 Pause capture while executing commands.
+                         Quote literal symbols with \Q and \E. The classes
+                         \d, \w and \s and word boundaries use ASCII rules.
+                         Use \p{Han} to match Han characters.
+    Hide                 Pause capture. Commands and logging continue.
     Show                 Resume capture.
     Copy "text"          Copy text for use by Paste.
     Paste                Insert the clipboard contents without a key delay.
@@ -60,6 +72,7 @@ KEYS
     Enter  Space  Tab  Escape  Backspace  Delete  Insert  Home  End
     Up  Down  Left  Right  PageUp  PageDown  ScrollUp  ScrollDown
     ScrollUp and ScrollDown move the viewport by one row per step.
+    After Type or Copy, Home is text. Write Home 1 to press the key.
     Put Ctrl first in combinations such as Ctrl+C, Ctrl+Alt+Left and
     Ctrl+Shift+P. Alt+abc and Shift+"hello" apply a modifier to every
     character. Use Shift+Tab or Alt+Enter for those named keys. Quote
@@ -98,7 +111,8 @@ SETTINGS
                                   Exported PNGs start at the first remaining
                                   sample number after rotation.
     Set TypingSpeed 50ms          Default key delay.
-    Set WaitTimeout 15s           Default timeout for Wait.
+    Set WaitTimeout 15s           Default timeout for Wait. A zero value
+                                  checks only the current screen.
     Set WaitPattern />$/          Default regular expression.
 
 EXAMPLE
@@ -110,9 +124,20 @@ EXAMPLE
     Sleep 1s
 
 ENVIRONMENT
-    VHS_PUBLISH=true enables publishing for local recordings.
+    VHS_PUBLISH=true enables publishing for local GIF recordings.
     VHS_HOST, VHS_PORT, VHS_KEY_PATH, VHS_AUTHORIZED_KEYS_PATH, VHS_UID
     and VHS_GID configure the SSH server. The default is localhost:1976.
     Treat server access as shell access. Use an isolated account and
-    configure authorized keys. Interactive recording captures all input,
-    including passwords that the shell does not echo.
+    configure authorized keys. Without a key list, only loopback binding
+    is allowed and any local client can submit a tape. Interactive recording
+    captures all input, including passwords that the shell does not echo.
+
+LIMITS
+    The canvas is limited to 67,108,864 pixels and the viewport to 2,000,000
+    cells. Long recordings can require temporary disk space. Unix keeps
+    at most 1 MiB of unsent terminal input. A failed encode leaves an
+    existing video intact. Each output file is replaced independently.
+
+AUTHORS
+    wzx and the VHS-RS contributors. Tape syntax and command behavior
+    follow Charmbracelet VHS. See THIRD_PARTY.md for credits.

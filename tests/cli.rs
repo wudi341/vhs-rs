@@ -200,7 +200,10 @@ fn new_validate_manual_themes_completion() {
         success(&result);
         let manual = String::from_utf8(result.stdout).unwrap();
         assert!(manual.starts_with(".TH VHS 1"));
+        assert!(manual.contains(concat!("VHS-RS ", env!("CARGO_PKG_VERSION"))));
         assert!(manual.contains("WaitPattern"));
+        assert!(manual.contains(r"\eQ and \eE"));
+        assert!(manual.contains(".SH AUTHORS"));
     }
     let themes = vhs(&dir).args(["themes", "--markdown"]).output().unwrap();
     success(&themes);

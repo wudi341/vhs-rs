@@ -264,7 +264,11 @@ fn manual() -> Result<()> {
         out.write_all(text.as_bytes())?;
         return Ok(());
     }
-    writeln!(out, ".TH VHS 1")?;
+    writeln!(
+        out,
+        ".TH VHS 1 \"December 29, 2026\" \"VHS-RS {}\" \"User Commands\"",
+        env!("CARGO_PKG_VERSION")
+    )?;
     for line in text.lines().skip(1) {
         if line.is_empty() {
             continue;
