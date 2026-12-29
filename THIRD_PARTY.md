@@ -7,6 +7,7 @@ VHS-RS 是独立实现的 Rust 项目。命令名、Tape 语法和终端行为�
 | 内容 | 来源 | 许可与署名 |
 | --- | --- | --- |
 | CLI 和 Tape 兼容性、默认配色、Shell 提示符、尺寸与终端行为 | [VHS v2.0.1](https://github.com/charmbracelet/vhs/tree/v2.0.1) | [上游 MIT 文本](licenses/VHS-MIT.txt) |
+| 线框、块元素、阴影纹理和 Powerline 分隔符的绘制规则 | 对照 [VHS 自定义字形](https://github.com/charmbracelet/vhs/blob/v2.0.1/glyphs.go) 和 [xterm.js 5.5.0](https://github.com/xtermjs/xterm.js/tree/5.5.0) 实现 | [VHS MIT 文本](licenses/VHS-MIT.txt) 和 [xterm.js MIT 文本](licenses/xterm.js-MIT.txt) |
 | `assets/themes.json` | [上游主题文件](https://github.com/charmbracelet/vhs/blob/v2.0.1/themes.json)，上游通过 [Windows Terminal Themes](https://github.com/atomcorp/themes) 汇集 | [主题仓库附带说明](licenses/windows-terminal-themes.txt)。各主题归原作者所有，原始 `meta.credits` 姓名和链接保留在数据文件中 |
 | `assets/DejaVuSansMono.ttf` | [DejaVu Fonts 2.37](https://github.com/dejavu-fonts/dejavu-fonts/tree/version_2_37)，未经修改的 DejaVu Sans Mono 常规字形 | [Bitstream Vera 和 Arev 许可](licenses/DejaVu.txt) |
 | `assets/showcase.gif` | 在 Linux 上用本项目运行 [showcase.tape](examples/showcase.tape) 生成 | [本项目 MIT 文本](LICENSE) |

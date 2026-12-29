@@ -43,6 +43,7 @@ pub enum Op {
     Set(Setting),
     Env(String, String),
     Type(String, Option<Duration>),
+    ModifiedText(String, Modifiers),
     Press(Key, Modifiers, Option<Duration>, u32),
     Scroll(i32, Option<Duration>, u32),
     Sleep(Duration),
@@ -313,9 +314,14 @@ fn modified(l: &mut Lexer<'_>, first: &str) -> Result<Op> {
     ensure!(l.peek() != Some('+'), "modifiers must precede the key");
     let key = match Key::named(token) {
         Some(key) => key,
+        // Alt and Shift apply to every character in a single operand.
+        // Keep the action intact for transcripts, e.g. Shift+"hello!".
+        None if !mods.ctrl && token.chars().count() != 1 => {
+            return Ok(Op::ModifiedText(token.to_owned(), mods));
+        }
         None => {
             ensure!(token.chars().count() == 1, "invalid key: {token}");
-            Key::Char(token.chars().next().unwrap())
+            Key::typed(token.chars().next().unwrap())
         }
     };
     Ok(Op::Press(key, mods, speed(l)?, count(l)?))

@@ -133,3 +133,107 @@ Sleep 80ms
     assert!(new.2.contains("\n8 30\n"));
     assert_eq!(old.3, new.3);
 }
+
+/// Compare the presentation timeline against the *actual* number of samples
+/// per process. Independent real-time captures can differ by a tick.
+#[cfg(unix)]
+#[test]
+#[ignore = "set VHS_REFERENCE_BIN to v2.0.1 and install Bash, FFmpeg and DejaVu Sans Mono"]
+fn compare_gif_pixels_timestamps_and_png_layer_indices() {
+    let reference = PathBuf::from(std::env::var_os("VHS_REFERENCE_BIN").unwrap())
+        .canonicalize()
+        .unwrap();
+    let script = r#"Output demo.gif
+Output layers/
+Output screen.txt
+Set Shell bash
+Set FontFamily "DejaVu Sans Mono"
+Set Width 444
+Set Height 200
+Set FontSize 22
+Set Padding 12
+Set Framerate 4
+Set LoopOffset 30%
+Set CursorBlink false
+Set TypingSpeed 4ms
+Hide
+Type "printf '\033[2J\033[H╭──────╮\n│ " Shift+"vhs" Type "  │\n╰──────╯\n'" Enter
+Wait+Screen@3s /(?m)^│ VHS  │$/
+Sleep 80ms
+Show
+Sleep 1.15s
+"#;
+    let capture = |exe: &Path| {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("record.tape"), script).unwrap();
+        let output = Command::new(exe)
+            .current_dir(dir.path())
+            .env("HOME", dir.path())
+            .env("TMPDIR", dir.path())
+            .env("VHS_PUBLISH", "false")
+            .env_remove("PS1")
+            .env_remove("PROMPT_COMMAND")
+            .arg("record.tape")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{exe:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let layers = dir.path().join("layers");
+        let numbers = |kind: &str| {
+            let mut numbers: Vec<u32> = fs::read_dir(&layers)
+                .unwrap()
+                .filter_map(|entry| {
+                    let name = entry.unwrap().file_name();
+                    let stem = name
+                        .to_str()?
+                        .strip_prefix(&format!("frame-{kind}-"))?
+                        .strip_suffix(".png")?;
+                    Some(stem.parse().unwrap())
+                })
+                .collect();
+            numbers.sort_unstable();
+            numbers
+        };
+        let samples = numbers("text");
+        assert_eq!(samples, numbers("cursor"));
+        let n = u32::try_from(samples.len()).unwrap();
+        assert!(n >= 3, "{exe:?}: {samples:?}");
+        let start = 1 + (3 * n).div_ceil(10);
+        assert_eq!(samples, (start..start + n).collect::<Vec<_>>());
+
+        let mut decoder = gif::DecodeOptions::new();
+        decoder.set_color_output(gif::ColorOutput::RGBA);
+        let mut decoded = decoder
+            .read_info(fs::File::open(dir.path().join("demo.gif")).unwrap())
+            .unwrap();
+        let mut pixels = Vec::new();
+        let mut frames = 0;
+        while let Some(frame) = decoded.read_next_frame().unwrap() {
+            assert_eq!(frame.delay, 4, "{exe:?}, frame {frames}");
+            if frames == 0 {
+                assert_eq!((frame.width, frame.height), (444, 200));
+                pixels.extend_from_slice(frame.buffer.as_ref());
+            }
+            frames += 1;
+        }
+        assert_eq!(frames, 1 + (n - 1) * 25 / 4, "{exe:?}, {n} raw samples");
+        let text = fs::read_to_string(dir.path().join("screen.txt")).unwrap();
+        assert!(text.contains("│ VHS  │"));
+        (text, pixels)
+    };
+    let (old_text, old) = capture(&reference);
+    let (new_text, new) = capture(Path::new(env!("CARGO_BIN_EXE_vhs")));
+    assert_eq!(old_text, new_text);
+    assert_eq!(old.len(), new.len());
+    let squared: f64 = old
+        .iter()
+        .zip(&new)
+        .map(|(&a, &b)| (f64::from(a) - f64::from(b)).powi(2))
+        .sum();
+    let error = (squared / old.len() as f64).sqrt() / 255.;
+    eprintln!("first composed GIF frame, normalized RGBA RMSE {error:.5}");
+    assert!(error < 0.035);
+}

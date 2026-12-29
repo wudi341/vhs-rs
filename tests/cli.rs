@@ -145,6 +145,75 @@ fn errors_precede_shell_and_writes() {
 }
 
 #[test]
+fn unavailable_known_shell_records_empty_unless_required() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("empty-path");
+    fs::create_dir(&path).unwrap();
+    let tape = "Output blank.gif Output blank.txt Set Width 320 Set Height 120 Set Padding 4
+        Set Shell fish Set TypingSpeed 0ms Type 'echo HELLO' Enter Sleep 120ms";
+    fs::write(dir.path().join("blank.tape"), tape).unwrap();
+    let run = |name: &str| vhs(&dir).env("PATH", &path).arg(name).output().unwrap();
+    let output = run("blank");
+    success(&output);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("recording an empty terminal"));
+    assert_eq!(gif_size(&dir.path().join("blank.gif")), (320, 120));
+    let trace = fs::read_to_string(dir.path().join("blank.txt")).unwrap();
+    assert!(trace.contains('─') && trace.chars().all(|ch| matches!(ch, '\n' | '─')));
+    fs::write(
+        dir.path().join("required.tape"),
+        format!("Require fish {tape}"),
+    )
+    .unwrap();
+    let output = run("required");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not found"));
+}
+
+#[test]
+fn hiding_skips_ticks_without_restarting_the_recording_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    // At 2 Hz the first sample is at 500 ms. 600..800 ms is hidden.
+    // The second sample must still arrive at 1000 ms, not 1300 ms.
+    let script = "Output frames/ Output replay.gif Set Framerate 2 Set Width 320
+        Set Height 120 Set Padding 5 Sleep 600ms Hide Sleep 200ms Show Sleep 350ms Hide";
+    success(&stdin(&dir, &["-q"], script));
+    let count = fs::read_dir(dir.path().join("frames")).unwrap().count();
+    assert_eq!(count, 4, "two samples with a text and a cursor layer");
+    let mut gif = gif::DecodeOptions::new()
+        .read_info(fs::File::open(dir.path().join("replay.gif")).unwrap())
+        .unwrap();
+    let mut delays = Vec::new();
+    while let Some(frame) = gif.read_next_frame().unwrap() {
+        delays.push(frame.delay);
+    }
+    assert_eq!(delays, vec![4; 13]);
+}
+
+#[test]
+fn loop_offset_preserves_original_frame_numbers_across_both_layers() {
+    let dir = tempfile::tempdir().unwrap();
+    success(&stdin(
+        &dir,
+        &["-q"],
+        "Output frames/ Set Framerate 20 Set LoopOffset 30% Set Width 320 Set Height 120
+         Set Padding 5 Set CursorBlink false Type abc Sleep 420ms",
+    ));
+    let frames = dir.path().join("frames");
+    let files = fs::read_dir(&frames).unwrap().count();
+    assert!(files >= 8 && files.is_multiple_of(2));
+    let ticks = files / 2;
+    let start = 1 + (3 * ticks).div_ceil(10);
+    for n in start..start + ticks {
+        for layer in ["text", "cursor"] {
+            assert_eq!(
+                png_size(&frames.join(format!("frame-{layer}-{n:05}.png"))),
+                (310, 110)
+            );
+        }
+    }
+}
+
+#[test]
 fn native_stills_frames_and_video_override() {
     let dir = tempfile::tempdir().unwrap();
     let script = "Output a.gif Output frames/ Output snap.ascii
@@ -187,6 +256,50 @@ fn native_stills_frames_and_video_override() {
     assert_eq!(
         gif_size(&dir.path().join("nested/override.gif")),
         (420, 200)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn modified_words_and_cursor_modes_send_the_reference_pty_bytes() {
+    if ["stty", "dd", "bash"]
+        .iter()
+        .any(|p| which::which(p).is_err())
+    {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    // The PTY echoes neither the probe nor the user's keys in raw mode.
+    // This checks bytes at the program, independently of font rendering.
+    let expected = b"\x1ba\x1bb\x1bcYHSFOO\x1bz\x1bx\x1bOA\x1b[1;5D\x1b[Z\x1ba\x01";
+    let script = format!(
+        r#"Output trace.txt Set Shell bash Set TypingSpeed 8ms
+Type@0ms "stty raw -echo min 0 time 30; printf '\033[>9u\033[?1h\r\nREADY\r\n'; dd bs=1 count={} of=keys.bin 2>/dev/null; stty sane; echo DONE" Enter
+Wait+Screen@5s /(?m)^READY$/
+Alt+abc Shift+yhs Shift+"foo" Alt+"zx" Up Ctrl+Left Shift+Tab Alt+a Ctrl+A
+Wait+Screen@5s /(?m)^DONE$/
+"#,
+        expected.len()
+    );
+    success(&stdin(&dir, &["-q"], &script));
+    assert_eq!(fs::read(dir.path().join("keys.bin")).unwrap(), expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn recording_a_transcript_does_not_change_shell_completion_candidates() {
+    let dir = tempfile::tempdir().unwrap();
+    let tape = r#"Output capture.txt Set Shell bash Set TypingSpeed 5ms
+        Type 'printf "candidate=%s\n" .tmp*' Enter
+        Wait+Screen@3s /(?m)^candidate=\.tmp\*$/
+        Type "cd ." Tab@80ms 2 Sleep 80ms"#;
+    success(&stdin(&dir, &["-q"], tape));
+    let text = fs::read_to_string(dir.path().join("capture.txt")).unwrap();
+    assert!(text.contains("\ncandidate=.tmp*\n"));
+    assert!(
+        !text
+            .lines()
+            .any(|line| line.contains(".tmp") && !line.contains(".tmp*"))
     );
 }
 
@@ -248,9 +361,20 @@ fn ffmpeg_outputs_have_even_dimensions_and_correct_codecs() {
     let dir = tempfile::tempdir().unwrap();
     success(&stdin(
         &dir,
-        &["-q", "-o", "test.mp4,test.webm"],
-        "Set Width 321 Set Height 181 Set Padding 8 Set Framerate 20 Set PlaybackSpeed 2 Sleep 400ms",
+        &["-q", "-o", "test.gif,test.mp4,test.webm"],
+        "Set Width 321 Set Height 181 Set Padding 8 Set Framerate 20 Set PlaybackSpeed 2 Sleep 500ms",
     ));
+    // Sample counts depend on OS scheduling. Compare the outputs of this
+    // single capture instead of expecting a particular number of PTY ticks.
+    let mut gif = gif::DecodeOptions::new()
+        .read_info(fs::File::open(dir.path().join("test.gif")).unwrap())
+        .unwrap();
+    let mut frames = 0;
+    while let Some(frame) = gif.read_next_frame().unwrap() {
+        assert_eq!(frame.delay, 4);
+        frames += 1;
+    }
+    assert!((5..=9).contains(&frames), "{frames}");
     for (file, codec) in [("test.mp4", "h264"), ("test.webm", "vp9")] {
         let result = Command::new("ffprobe")
             .current_dir(dir.path())
@@ -259,8 +383,9 @@ fn ffmpeg_outputs_have_even_dimensions_and_correct_codecs() {
                 "error",
                 "-select_streams",
                 "v:0",
+                "-count_frames",
                 "-show_entries",
-                "stream=codec_name,width,height:format=duration",
+                "stream=codec_name,width,height,nb_read_frames,r_frame_rate:format=duration",
                 "-of",
                 "json",
                 file,
@@ -273,12 +398,17 @@ fn ffmpeg_outputs_have_even_dimensions_and_correct_codecs() {
         assert_eq!(stream["codec_name"], codec);
         assert_eq!(stream["width"], 322);
         assert_eq!(stream["height"], 182);
+        assert_eq!(stream["r_frame_rate"], "25/1");
+        assert_eq!(stream["nb_read_frames"], frames.to_string());
         let seconds: f64 = data["format"]["duration"]
             .as_str()
             .unwrap()
             .parse()
             .unwrap();
-        assert!((0.18..=0.30).contains(&seconds), "{seconds}");
+        assert!(
+            (seconds - f64::from(frames) / 25.).abs() < 0.001,
+            "{seconds}"
+        );
     }
 }
 

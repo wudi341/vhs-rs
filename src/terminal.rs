@@ -65,7 +65,9 @@ impl Terminal {
                 shape: CursorShape::Block,
                 blinking: true,
             },
-            kitty_keyboard: true,
+            // VHS v2 keeps traditional key encodings when an application
+            // attempts to push the Kitty keyboard protocol.
+            kitty_keyboard: false,
             osc52: Osc52::Disabled,
             scrolling_history: 10000.min(2_000_000 / usize::from(layout.cols)),
             ..Config::default()
@@ -275,6 +277,7 @@ mod tests {
                 w: 12,
                 h: 24,
                 baseline: 19,
+                strike_y: 12,
                 top: 0,
                 left: 0,
                 stroke: 1,

@@ -6,12 +6,15 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use gif::{Encoder, Frame, Repeat};
 
 use super::file::Staged;
+use crate::check_cancelled;
 use crate::render::canvas::{Canvas, Pixel};
 use crate::theme::Rgb8;
+
+const DELAY_CS: u16 = (100 / super::OUTPUT_FPS) as u16;
 
 pub struct Animation {
     output: Staged,
@@ -19,13 +22,10 @@ pub struct Animation {
     previous: Vec<Pixel>,
     last_indices: Vec<u8>,
     last_lzw: Vec<u8>,
-    rate: f64,
-    ticks: u64,
-    written_cs: u64,
 }
 
 impl Animation {
-    pub fn new(path: &Path, width: u32, height: u32, rate: f64) -> Result<Self> {
+    pub fn new(path: &Path, width: u32, height: u32) -> Result<Self> {
         let output = Staged::new(path)?;
         let mut encoder = Encoder::new(
             BufWriter::new(output.file()?),
@@ -40,36 +40,25 @@ impl Animation {
             previous: vec![[0; 4]; width as usize * height as usize],
             last_indices: Vec::new(),
             last_lzw: Vec::new(),
-            rate,
-            ticks: 0,
-            written_cs: 0,
         })
     }
 
-    pub fn push(&mut self, image: &Canvas, ticks: u64) -> Result<()> {
-        // Round cumulative time, not each frame. At high playback speeds
-        // skip samples shorter than the GIF time base.
-        self.ticks += ticks;
-        let end = (self.ticks as f64 * 100. / self.rate).round().max(1.) as u64;
-        let mut delay = end.saturating_sub(self.written_cs);
-        if delay == 0 {
-            return Ok(());
-        }
-        ensure!(
-            delay <= 100 * 86400 * 365,
-            "GIF frame duration exceeds one year"
-        );
+    pub fn push(&mut self, image: &Canvas, frames: u64) -> Result<()> {
+        debug_assert!(frames > 0);
         let mut frame = difference(&mut self.previous, image);
-        loop {
-            frame.delay = delay.min(u16::MAX as u64) as u16;
-            delay -= u64::from(frame.delay);
-            self.write(frame)?;
-            if delay == 0 {
-                break;
+        frame.delay = DELAY_CS;
+        self.write(frame)?;
+        // A one-pixel transparent frame preserves the original timestamps
+        // and frame count without quantizing a static screen again.
+        if frames > 1 {
+            let mut idle = hold();
+            idle.delay = DELAY_CS;
+            idle.make_lzw_pre_encoded();
+            for _ in 1..frames {
+                check_cancelled()?;
+                self.encoder.write_lzw_pre_encoded_frame(&idle)?;
             }
-            frame = hold();
         }
-        self.written_cs = end;
         Ok(())
     }
 
@@ -343,22 +332,23 @@ mod tests {
     }
 
     #[test]
-    fn cumulative_timing_and_long_idle_run() {
+    fn long_idle_run_keeps_constant_presentation_intervals() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.gif");
-        let mut gif = Animation::new(&path, 16, 8, 24.).unwrap();
+        let mut gif = Animation::new(&path, 16, 8).unwrap();
         let mut image = Canvas::new(16, 8, [4, 4, 4, 255]);
-        for i in 0..24 {
+        for i in 0..25 {
             image.rect(i % 16, 0, 1, 1, [0, i as u8, 0]);
             gif.push(&image, 1).unwrap();
         }
-        gif.push(&image, 24 * 700).unwrap();
+        gif.push(&image, 25 * 700).unwrap();
         gif.finish().unwrap();
         let mut decoder = gif::DecodeOptions::new()
             .read_info(File::open(path).unwrap())
             .unwrap();
         let mut cs = 0;
         while let Some(frame) = decoder.read_next_frame().unwrap() {
+            assert_eq!(frame.delay, DELAY_CS);
             cs += u32::from(frame.delay);
         }
         assert_eq!(cs, 70_100);
@@ -368,7 +358,7 @@ mod tests {
     fn palette_changes_keep_compressed_indices_and_decode_exactly() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("palette.gif");
-        let mut encoder = Animation::new(&path, 200, 100, 25.).unwrap();
+        let mut encoder = Animation::new(&path, 200, 100).unwrap();
         let colors = [[5, 55, 245, 255], [200, 0, 10, 255], [45, 160, 100, 255]];
         let mut cached = None;
         for color in colors {

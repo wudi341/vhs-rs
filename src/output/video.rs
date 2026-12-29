@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io::{Read, Seek, Write};
 use std::process::{Child, Command, Stdio};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 
 use super::file::Staged;
 use crate::check_cancelled;
@@ -17,9 +17,6 @@ pub struct Video {
     process: Child,
     errors: File,
     files: Vec<Staged>,
-    speed: f64,
-    ticks: u64,
-    written: u64,
 }
 
 impl Video {
@@ -47,7 +44,7 @@ impl Video {
                 "-s:v",
                 &format!("{}x{}", layout.width, layout.height),
                 "-framerate",
-                &s.fps.to_string(),
+                &super::OUTPUT_FPS.to_string(),
                 "-i",
                 "pipe:0",
             ]);
@@ -104,17 +101,11 @@ impl Video {
             process,
             errors,
             files,
-            speed: s.speed,
-            ticks: 0,
-            written: 0,
         }))
     }
 
-    pub fn push(&mut self, image: &Canvas, ticks: u64) -> Result<()> {
-        self.ticks += ticks;
-        let end = (self.ticks as f64 / self.speed).round().max(1.) as u64;
-        ensure!(end < u32::MAX as u64, "video duration is too large");
-        while self.written < end {
+    pub fn push(&mut self, image: &Canvas, frames: u64) -> Result<()> {
+        for _ in 0..frames {
             check_cancelled()?;
             let stdin = self
                 .process
@@ -125,7 +116,6 @@ impl Video {
                 self.wait()?;
                 return Err(e).context("could not stream frame to ffmpeg");
             }
-            self.written += 1;
         }
         Ok(())
     }

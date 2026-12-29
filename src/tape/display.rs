@@ -58,6 +58,7 @@ impl fmt::Display for Command {
             Op::Source(path) | Op::Screenshot(path) => path.display().fmt(f),
             Op::Env(k, v) => write!(f, "{k}={v}"),
             Op::Type(text, d) => write!(f, "{}{text}", delay(d.is_some())),
+            Op::ModifiedText(text, _) => f.write_str(text),
             Op::Copy(text) => f.write_str(text),
             Op::Press(_, m, ..) if m.ctrl || m.shift || m.alt => {
                 f.write_str(&tail.trim_start_matches('+').replace('+', " "))

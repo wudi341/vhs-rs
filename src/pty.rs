@@ -17,7 +17,7 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn launch(settings: &Settings, layout: Layout) -> Result<Self> {
+    pub fn launch(settings: &Settings, layout: Layout, quiet: bool) -> Result<Option<Self>> {
         let mut cmd = shell(&settings.shell)?;
         for variable in ["PS1", "PROMPT", "BASH_SILENCE_DEPRECATION_WARNING"] {
             if let Some(value) = std::env::var_os(variable) {
@@ -28,6 +28,21 @@ impl Session {
             cmd.env(k, v);
         }
         cmd.env("TERM", "xterm-256color");
+        let program = &cmd.get_argv()[0];
+        // VHS still draws an empty terminal for a recognized but unavailable
+        // shell. Only a failed executable lookup takes that path. PTY errors,
+        // an unknown shell, or a failed Require must continue to fail.
+        if let Some(path) = cmd.get_env("PATH")
+            && which::which_in(program, Some(path), std::env::current_dir()?).is_err()
+        {
+            if !quiet {
+                eprintln!(
+                    "could not find shell {}, recording an empty terminal",
+                    program.to_string_lossy()
+                );
+            }
+            return Ok(None);
+        }
         let size = PtySize {
             rows: layout.rows,
             cols: layout.cols,
@@ -35,6 +50,7 @@ impl Session {
             pixel_height: (layout.cell.h as u16).saturating_mul(layout.rows),
         };
         Self::spawn(cmd, size)
+            .map(Some)
             .with_context(|| format!("failed to start shell {:?}", settings.shell))
     }
 

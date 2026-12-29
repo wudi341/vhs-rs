@@ -1,4 +1,4 @@
-use std::io::{BufWriter, Write};
+use std::io::{self, Seek, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,18 +21,25 @@ const READY_QUIET: Duration = Duration::from_millis(100);
 
 pub fn record(plan: &Plan, layout: Layout, quiet: bool) -> Result<Timeline> {
     let s = &plan.settings;
-    let text = plan.outputs.text.as_deref().map(Staged::new).transpose()?;
-    let mut transcript = text
-        .as_ref()
-        .map(|t| t.file().map(BufWriter::new))
-        .transpose()?;
+    // A NamedTempFile in the output directory appears in shell completions
+    // (e.g. "cd ." followed by Tab) and can even end up in its own transcript.
+    // Keep small traces in memory and spill large ones to an anonymous file.
+    let mut transcript = plan
+        .outputs
+        .text
+        .as_deref()
+        .map(|path| (path, tempfile::spooled_tempfile(256 * 1024)));
     let mut r = Recorder {
         plan,
-        session: Session::launch(s, layout)?,
+        session: Session::launch(s, layout, quiet)?,
         term: Terminal::new(layout, s.theme.clone(), s.blink),
         timeline: Timeline::default(),
         last: None,
         visible: true,
+        prelude: matches!(
+            plan.actions.first().map(|c| &c.op),
+            Some(Op::Visible(false))
+        ),
         capture: plan.outputs.has_frames(),
         interval: Duration::from_secs_f64(1.0 / f64::from(s.fps)),
         next: Instant::now(),
@@ -49,7 +56,7 @@ pub fn record(plan: &Plan, layout: Layout, quiet: bool) -> Result<Timeline> {
         }
         r.execute(&command.op)
             .with_context(|| format!("{}: {}", command.at, command.text))?;
-        if let Some(file) = &mut transcript
+        if let Some((_, file)) = &mut transcript
             && r.visible
         {
             writeln!(file, "{}\n{}", r.term.screen(), "─".repeat(80))?;
@@ -61,30 +68,31 @@ pub fn record(plan: &Plan, layout: Layout, quiet: bool) -> Result<Timeline> {
     // Give immediately submitted commands a chance to finish, without adding
     // a delay to the final recording or revealing hidden cleanup actions.
     r.visible = false;
-    if !r.session.eof {
+    if r.session.as_ref().is_some_and(|s| !s.eof) {
         r.delay(Duration::from_millis(100))?;
-    }
-    if let Some(mut file) = transcript {
-        file.flush()?;
-    }
-    if let Some(text) = text {
-        text.commit()?;
     }
     ensure!(
         !r.capture || !r.timeline.runs.is_empty(),
         "no visible frames to record"
     );
+    if let Some((path, mut file)) = transcript {
+        file.rewind()?;
+        let output = Staged::new(path)?;
+        io::copy(&mut file, &mut output.file()?)?;
+        output.commit()?;
+    }
     r.timeline.rotate(s.offset);
     Ok(r.timeline)
 }
 
 struct Recorder<'a> {
     plan: &'a Plan,
-    session: Session,
+    session: Option<Session>,
     term: Terminal,
     timeline: Timeline,
     last: Option<(usize, Arc<Snapshot>)>,
     visible: bool,
+    prelude: bool,
     capture: bool,
     interval: Duration,
     next: Instant,
@@ -95,13 +103,16 @@ struct Recorder<'a> {
 
 impl Recorder<'_> {
     fn ready(&mut self) -> Result<()> {
+        if self.session.is_none() {
+            return Ok(());
+        }
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut last = None;
         while Instant::now() < deadline {
             if self.pump(POLL)? {
                 last = Some(Instant::now());
             }
-            ensure!(!self.session.eof, "shell exited before showing a prompt");
+            ensure!(!self.eof(), "shell exited before showing a prompt");
             // PowerShell emits control sequences before PSReadLine starts.
             // Waiting for the prompt avoids the PTY echoing the first keys.
             let expects_prompt = matches!(self.plan.settings.shell.as_str(), "pwsh" | "powershell");
@@ -111,15 +122,22 @@ impl Recorder<'_> {
                 break;
             }
         }
-        self.term.input();
         Ok(())
+    }
+
+    fn eof(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.eof)
     }
 
     fn pump(&mut self, timeout: Duration) -> Result<bool> {
         self.plan.check()?;
-        let bytes = self.session.read(timeout)?;
+        let Some(session) = self.session.as_mut() else {
+            std::thread::sleep(timeout);
+            return Ok(false);
+        };
+        let bytes = session.read(timeout)?;
         let reply = self.term.feed(bytes.as_deref().unwrap_or_default());
-        self.session.write(reply.as_bytes())?;
+        session.write(reply.as_bytes())?;
         Ok(bytes.is_some())
     }
 
@@ -158,7 +176,7 @@ impl Recorder<'_> {
                 if pattern.is_match(&value) {
                     return Ok(());
                 }
-                if now >= deadline || self.session.eof {
+                if now >= deadline || self.eof() {
                     bail!(
                         "timeout waiting for {} to match /{pattern}/; last value was: {value}",
                         if screen { "Screen" } else { "Line" }
@@ -182,42 +200,59 @@ impl Recorder<'_> {
     }
 
     fn send(&mut self, key: Key, modifiers: Modifiers) -> Result<()> {
-        self.term.input();
-        self.session
-            .write(key.encode(modifiers, self.term.mode()).as_bytes())
+        self.send_text(&key.encode(modifiers, self.term.mode()))
     }
 
-    fn type_text(&mut self, text: &str, delay: Duration) -> Result<()> {
+    fn send_text(&mut self, text: &str) -> Result<()> {
+        self.term.input();
+        if let Some(session) = self.session.as_mut() {
+            session.write(text.as_bytes())?;
+        }
+        Ok(())
+    }
+
+    fn type_text(&mut self, text: &str, mods: Modifiers, delay: Duration) -> Result<()> {
         if delay.is_zero() {
             // Batch input to reduce write calls, but keep draining program
             // output for large pastes.
             let mut bytes = String::new();
             for c in text.chars() {
-                bytes.push_str(&Key::typed(c).encode(Modifiers::default(), self.term.mode()));
+                bytes.push_str(&Key::typed(c).encode(mods, self.term.mode()));
                 if bytes.len() >= 1024 {
-                    self.term.input();
-                    self.session.write(bytes.as_bytes())?;
+                    self.send_text(&bytes)?;
                     bytes.clear();
                     self.pump(Duration::ZERO)?;
                 }
             }
-            self.term.input();
-            self.session.write(bytes.as_bytes())?;
+            self.send_text(&bytes)?;
+            if mods.alt || mods.shift {
+                return Ok(());
+            }
             return self.delay(Duration::from_millis(3));
         }
         for c in text.chars() {
-            self.send(Key::typed(c), Modifiers::default())?;
+            self.send(Key::typed(c), mods)?;
             self.delay(delay)?;
         }
         Ok(())
     }
 
+    // An initial Hide precedes the start of the recorder. Later Hide
+    // commands skip samples but keep the same clock, including screenshots.
+    // Jump directly over any number of hidden ticks without accumulating drift.
+    fn next_tick(&self, now: Instant) -> Instant {
+        if self.prelude {
+            return now + self.interval;
+        }
+        if now < self.next {
+            return self.next;
+        }
+        let phase = (now - self.next).as_nanos() % self.interval.as_nanos();
+        now + (self.interval - Duration::from_nanos(phase as u64))
+    }
+
     fn screenshot(&mut self, path: &Path) -> Result<()> {
-        let when = if self.visible && self.capture {
-            self.next
-        } else {
-            Instant::now() + self.interval
-        };
+        let when = self.next_tick(Instant::now());
         self.advance(when, None)?;
         let snapshot = self.snapshot(when)?;
         self.timeline.shots.push((path.to_owned(), snapshot));
@@ -229,7 +264,10 @@ impl Recorder<'_> {
         match op {
             Op::Env(..) => {} // Already passed to the child before startup.
             Op::Set(Setting::TypingSpeed(t)) => self.typing = *t,
-            Op::Type(text, speed) => self.type_text(text, speed.unwrap_or(self.typing))?,
+            Op::Type(text, speed) => {
+                self.type_text(text, Modifiers::default(), speed.unwrap_or(self.typing))?
+            }
+            Op::ModifiedText(text, mods) => self.type_text(text, *mods, Duration::ZERO)?,
             Op::Press(key, mods, speed, count) => {
                 let default = if mods.ctrl || (!mods.alt && !mods.shift) {
                     self.typing
@@ -241,7 +279,9 @@ impl Recorder<'_> {
                     self.send(*key, *mods)?;
                     self.delay(delay)?;
                 }
-                if delay.is_zero() {
+                // Plain Alt/Shift send input immediately. Waiting for a PTY
+                // repaint here changes the snapshots in fixtures/all.tape.
+                if delay.is_zero() && (mods.ctrl || (!mods.alt && !mods.shift)) {
                     self.delay(Duration::from_millis(3))?;
                 }
             }
@@ -263,7 +303,8 @@ impl Recorder<'_> {
             }
             Op::Visible(visible) => {
                 if *visible && !self.visible {
-                    self.next = Instant::now() + self.interval;
+                    self.next = self.next_tick(Instant::now());
+                    self.prelude = false;
                 }
                 self.visible = *visible;
             }
@@ -284,7 +325,7 @@ impl Recorder<'_> {
                         .get_text()
                         .context("failed to read clipboard")?,
                 };
-                self.type_text(&text, Duration::ZERO)?;
+                self.type_text(&text, Modifiers::default(), Duration::ZERO)?;
             }
             _ => unreachable!("only recording actions remain after planning"),
         }

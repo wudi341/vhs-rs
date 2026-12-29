@@ -5,6 +5,17 @@ fn parse_str(input: &str) -> Result<Vec<Command>> {
 }
 
 #[test]
+fn modifiers_can_apply_to_a_whole_string_in_one_action() {
+    let commands = parse_str(r#"Alt+abc Shift+"foo bar" Shift+Tab Ctrl+Left"#).unwrap();
+    assert_eq!(commands.len(), 4);
+    assert!(matches!(&commands[0].op, Op::ModifiedText(s,m) if s=="abc" && m.alt));
+    assert!(matches!(&commands[1].op, Op::ModifiedText(s,m) if s=="foo bar" && m.shift));
+    assert_eq!(commands[1].to_string(), "Shift foo bar");
+    assert!(matches!(commands[2].op, Op::Press(Key::Tab, m, ..) if m.shift));
+    assert!(parse_str("Ctrl+nope").is_err());
+}
+
+#[test]
 fn compact_timing_and_raw_text() {
     assert!(
         matches!(&parse_str("Type@0 hello").unwrap()[0].op,Op::Type(t,Some(d)) if t=="hello" && d.is_zero())

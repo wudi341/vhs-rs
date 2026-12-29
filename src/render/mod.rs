@@ -201,14 +201,8 @@ fn draw_glyph(
         c.flags.contains(Flags::WIDE_CHAR),
         cell,
     );
-    if glyphs.is_empty() && c.c != ' ' && c.c != '\u{feff}' {
-        // Missing glyph, keep its advance visible even on a minimal system.
-        let (w, h) = (cell.w.saturating_sub(4), cell.h.saturating_sub(6));
-        dst.rect(x + 2, y + 3, w, 1, fg);
-        dst.rect(x + 2, y + 3, 1, h, fg);
-        dst.rect(x + 2, y + 2 + h as i32, w, 1, fg);
-        dst.rect(x + 1 + w as i32, y + 3, 1, h, fg);
-    }
+    // An unsupported glyph keeps its terminal advance. VHS leaves its
+    // pixels blank, including private-use characters absent from the fonts.
     for glyph in glyphs {
         dst.glyph(x + glyph.x, y + glyph.y, &glyph.image, fg);
     }
@@ -229,13 +223,7 @@ fn decorations(
         dst.rect(x, y + cell.top, width, stroke, fg);
     }
     if c.flags.contains(Flags::STRIKEOUT) {
-        dst.rect(
-            x,
-            y + cell.top + (cell.baseline - cell.top) * 2 / 3,
-            width,
-            stroke,
-            fg,
-        );
+        dst.rect(x, y + cell.strike_y, width, stroke, fg);
     }
     let link = c.hyperlink().is_some();
     if !link && !c.flags.intersects(Flags::ALL_UNDERLINES) {
@@ -247,14 +235,10 @@ fn decorations(
     let bottom = y + (cell.h - stroke) as i32;
     let uy = bottom.min(y + cell.baseline + stroke as i32);
     if link || c.flags.contains(Flags::DASHED_UNDERLINE) {
-        dst.rect(x, uy, width * 6 / 10, stroke, ul);
-        dst.rect(
-            x + (width * 9 / 10) as i32,
-            uy,
-            width - width * 9 / 10,
-            stroke,
-            ul,
-        );
+        let on = width * 6 / 10;
+        let next = on + width * 3 / 10;
+        dst.rect(x, uy, on, stroke, ul);
+        dst.rect(x + next as i32, uy, width - next, stroke, ul);
     } else if c.flags.contains(Flags::DOTTED_UNDERLINE) {
         for dx in (0..width).step_by(2 * stroke as usize) {
             dst.rect(x + dx as i32, uy, stroke.min(width - dx), stroke, ul);
@@ -262,19 +246,20 @@ fn decorations(
     } else if c.flags.contains(Flags::UNDERCURL) {
         for dx in 0..width {
             let dy = (std::f32::consts::TAU * dx as f32 / cell.w as f32).sin() * stroke as f32;
-            dst.rect(
-                x + dx as i32,
-                (uy + dy.round() as i32).min(bottom),
-                1,
-                stroke,
-                ul,
-            );
+            dst.rect(x + dx as i32, uy + dy.round() as i32, 1, stroke, ul);
         }
+    } else if c.flags.contains(Flags::DOUBLE_UNDERLINE) {
+        let top = (y + cell.baseline + 1).max(uy - stroke as i32);
+        dst.rect(x, top, width, stroke, ul);
+        dst.rect(
+            x,
+            (top + (2 * stroke) as i32).min(bottom),
+            width,
+            stroke,
+            ul,
+        );
     } else {
         dst.rect(x, uy, width, stroke, ul);
-        if c.flags.contains(Flags::DOUBLE_UNDERLINE) {
-            dst.rect(x, (uy + (2 * stroke) as i32).min(bottom), width, stroke, ul);
-        }
     }
 }
 

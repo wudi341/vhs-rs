@@ -170,6 +170,9 @@ impl Fonts {
     }
 
     fn rasterize(&mut self, key: &GlyphKey, cell: CellSize) -> Vec<Glyph> {
+        if let Some(image) = super::symbols::vector_glyph(key.ch, cell.w, cell.h, self.size) {
+            return vec![Glyph { image, x: 0, y: 0 }];
+        }
         let style = usize::from(key.bold) + 2 * usize::from(key.italic);
         let prefer_color = (key.wide && key.ch.is_emoji() || key.marks.contains(&'\u{fe0f}'))
             && !key.marks.contains(&'\u{fe0e}');
@@ -182,12 +185,15 @@ impl Fonts {
         text.extend(key.marks.iter());
         for face in candidates {
             let rendered = face.with(&self.db, |font| {
-                if font.charmap().map(key.ch) == 0 {
+                let base = font.charmap().map(key.ch);
+                if base == 0 {
                     return None;
                 }
                 let width = cell.w as f32 * if key.wide { 2. } else { 1. };
                 let size = if face.emoji {
-                    (cell.h as f32).min(width).min(self.size * 1.1)
+                    let height = (cell.h as f32).min(self.size * 1.1);
+                    emoji_size(&mut self.scale, font, base, width, height)
+                        .unwrap_or(height.min(width))
                 } else {
                     self.size
                 };
@@ -232,9 +238,9 @@ impl Fonts {
                     if face.emoji {
                         glyph.x = (width as i32 - glyph.image.placement.width as i32) / 2;
                         glyph.y = (cell.h as i32 - glyph.image.placement.height as i32) / 2;
-                    } else if key.wide {
-                        glyph.x += ((width - pen) * 0.5).round() as i32;
                     } else {
+                        // The extra column reserves space for a wide glyph.
+                        // Ordinary outlines retain their left side bearing.
                         glyph.x += cell.left;
                     }
                 }
@@ -246,6 +252,34 @@ impl Fonts {
         }
         Vec::new()
     }
+}
+
+/// A bitmap's native pixel dimensions can exceed its pixels-per-em value.
+/// Fit the full image in the occupied cells, retaining its aspect ratio. This
+/// probe happens only on a cache miss, never once per displayed frame.
+fn emoji_size(
+    scale: &mut ScaleContext,
+    font: FontRef<'_>,
+    base: u16,
+    width: f32,
+    height: f32,
+) -> Option<f32> {
+    let strike = font
+        .color_strikes()
+        .find_by_nearest_ppem(height.ceil() as u16, base)?;
+    let ppem = f32::from(strike.ppem());
+    let bitmap = scale
+        .builder(font)
+        .size(ppem)
+        .build()
+        .scale_color_bitmap(base, StrikeWith::ExactSize)?;
+    let w = bitmap.placement.width.max(1) as f32;
+    let h = bitmap.placement.height.max(1) as f32;
+    let fit = (width / w).min(height / h);
+    // Swash truncates scaled dimensions. Choose the lower bound that
+    // includes both rounded dimensions.
+    let scale = ((w * fit).round() / w).max((h * fit).round() / h);
+    Some(ppem * scale)
 }
 
 fn measure(font: FontRef<'_>, s: &Settings) -> Option<CellSize> {
@@ -265,6 +299,11 @@ fn measure(font: FontRef<'_>, s: &Settings) -> Option<CellSize> {
     let spacing = s.letter_spacing.round();
     let w = (advance as f64 + spacing).max(1.) as u32;
     let ascent = metrics.ascent.round() as i32;
+    let x_height = if metrics.x_height > 0. {
+        metrics.x_height.round() as i32
+    } else {
+        ascent * 2 / 3
+    };
     let font_height = ascent + metrics.descent.round() as i32;
     let h = (f64::from(font_height) * s.line_height).floor().max(1.) as u32;
     let top = ((f64::from(h) - f64::from(font_height)) / 2.).round() as i32;
@@ -272,6 +311,7 @@ fn measure(font: FontRef<'_>, s: &Settings) -> Option<CellSize> {
         w,
         h,
         baseline: top.saturating_add(ascent),
+        strike_y: top.saturating_add(ascent) - x_height / 2,
         top,
         left: (spacing / 2.).max(0.) as i32,
         stroke: (s.font_size as f32 / 15.).round().max(1.) as u32,

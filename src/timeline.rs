@@ -34,6 +34,9 @@ pub struct Run {
 pub struct Timeline {
     pub runs: Vec<Run>,
     pub shots: Vec<(PathBuf, usize)>,
+    /// The upstream encoder moves the first N PNG pairs to the end without
+    /// renumbering the remaining files. The new sequence starts at N + 1.
+    pub skipped_prefix: u64,
     frames: Vec<Frame>,
     resident: usize,
     spool: Option<File>,
@@ -117,7 +120,8 @@ impl Timeline {
         if total == 0 || percent == 0. {
             return;
         }
-        let mut offset = ((percent % 100. / 100. * total as f64).ceil() as u64) % total;
+        let mut offset = ((percent / 100. * total as f64).ceil() as u64) % total;
+        self.skipped_prefix = offset;
         for (index, run) in self.runs.iter_mut().enumerate() {
             if offset < run.ticks {
                 if offset > 0 {
@@ -151,6 +155,7 @@ mod tests {
         }
         assert_eq!(line.runs.len(), 3);
         line.rotate(50.);
+        assert_eq!(line.skipped_prefix, 3);
         assert_eq!(
             line.runs
                 .iter()
