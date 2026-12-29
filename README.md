@@ -6,6 +6,8 @@
 
 [录制脚本](examples/showcase.tape) · [兼容性与验证](docs/compatibility.md) · [命令手册](assets/manual.txt) · [许可说明](THIRD_PARTY.md)
 
+0.1.1 对照 [VHS v2.0.1](https://github.com/charmbracelet/vhs/tree/v2.0.1) 实测了全部 109 份上游 Tape。106 份正常脚本均产出媒体，3 份错误脚本按预期失败。见[逐例结果](docs/upstream-v2.0.1.csv)、[字形对照图](docs/glyph-comparison.png)和[测试条件与已知差异](docs/compatibility.md)。
+
 ## 开始使用
 
 项目使用 Rust Stable 和 Edition 2024。安装 [rustup](https://rustup.rs/) 和本机的 C 工具链后，在项目根目录运行以下命令。
@@ -33,6 +35,8 @@ cargo run --release --locked -- hello.tape
 
 **只运行自己信任的脚本。** `Type`、`Enter` 等命令可以在本机执行任意 Shell 操作。检查 `Source` 引用的内容。`Hide` 控制录制范围，无法阻止命令执行，也不会清屏或隐藏日志里的输入。
 
+**在 CI 中建议加上 `Require bash` 等依赖声明。** 与原版一样，如果选中的 Shell 受支持但可执行文件不在 PATH 中，录制会继续并生成空终端。`Require` 可以让这类任务直接失败。Windows 下使用默认 Shell 时可以写 `Require cmd.exe`。
+
 ## 第一份 Tape
 
 把下面的内容保存为 `demo.tape`，执行 `vhs demo`。
@@ -54,7 +58,9 @@ Sleep 1s
 
 - 用 `vhs -` 或省略文件名从标准输入读取。`vhs -q demo.tape` 可关闭进度日志。
 - 用 `vhs -o result.gif -o result.mp4 demo.tape` 覆盖脚本中的视频和帧目录。文本输出与显式截图仍会保留。相同视频格式以最后一个路径为准。
-- 用 `Output frames/` 保存 `frame-text-00001.png` 和 `frame-cursor-00001.png` 两层序列。用 `Screenshot image.png` 保存带背景、窗口栏和光标的合成图。
+- 用 `Output frames/` 保存 `frame-text-00001.png` 和 `frame-cursor-00001.png` 两层序列。设置 `LoopOffset` 后，首帧编号随偏移变化。用 `Screenshot image.png` 保存带背景、窗口栏和光标的合成图。
+- `Set Framerate` 设置终端采样频率，默认每秒 50 次。GIF、MP4 与 WebM 按对照环境中的原版节拍，每 40 毫秒展示一帧。脚本必须至少经历一次可见采样，否则会报 `no frames`。详见[时序说明](docs/compatibility.md)。
+- `Type` 和 `Copy` 会用一个空格连接相邻的字符串，包括跨行书写的字符串。使用引号可保留空格和关键字。组合键示例有 `Ctrl+Alt+Left`、`Alt+.` 和 `Shift+Tab`。数字和时间单位应加引号，如 `Shift+"1"`、`Ctrl+"s"`。
 - `vhs validate "examples/*.tape"` 只做语法检查与引用解析。程序可用性、字体、几何冲突等在录制时检查。
 - `vhs themes` 按原版习惯将主题名写入标准错误流。`vhs manual` 和 `vhs man` 在终端显示手册，重定向时输出 roff。
 - `vhs record -s bash > session.tape` 记录输入，退出 Shell 后生成脚本。回放前添加 `Output` 或传 `-o`。输入记录会包含未回显的密码等敏感数据。
