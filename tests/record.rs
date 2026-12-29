@@ -2,21 +2,14 @@
 //! generated file. Keep shell startup files and history in a temporary HOME.
 #![cfg(unix)]
 use std::io::{Read, Write};
+use std::path::Path;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use std::{fs, process::Command, thread};
 
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 
-#[test]
-fn interactive_record_round_trip() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    fs::write(
-        root.join(".bashrc"),
-        "PS1='RECORD> '\nunset PROMPT_COMMAND\n",
-    )
-    .unwrap();
+fn record(root: &Path, input: &[u8]) -> String {
     let exe = env!("CARGO_BIN_EXE_vhs");
     let mut cmd = CommandBuilder::new("bash");
     cmd.args([
@@ -63,9 +56,7 @@ fn interactive_record_round_trip() {
         let _ = child.wait();
         panic!("the recording shell did not show its prompt");
     }
-    writer
-        .write_all(b"echo axc\x1b[D\x7fb\x1b[C\rexit\r")
-        .unwrap();
+    writer.write_all(input).unwrap();
     writer.flush().unwrap();
     let start = Instant::now();
     loop {
@@ -80,18 +71,12 @@ fn interactive_record_round_trip() {
         }
         thread::sleep(Duration::from_millis(15));
     }
-    let tape = fs::read_to_string(root.join("take.tape")).unwrap();
-    assert!(
-        tape.contains("Left\nBackspace\nType \"b\"\nRight\nEnter"),
-        "{tape}"
-    );
-    assert!(!tape.contains("exit"));
-    fs::write(
-        root.join("play.tape"),
-        format!("Output replay.txt\n{tape}\nWait@3s\n"),
-    )
-    .unwrap();
-    let output = Command::new(exe)
+    fs::read_to_string(root.join("take.tape")).unwrap()
+}
+
+fn replay(root: &Path, script: String) {
+    fs::write(root.join("play.tape"), script).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_vhs"))
         .current_dir(root)
         .env_remove("VHS_PUBLISH")
         .env_remove("PS1")
@@ -105,9 +90,71 @@ fn interactive_record_round_trip() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn interactive_record_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join(".bashrc"),
+        "PS1='RECORD> '\nunset PROMPT_COMMAND\n",
+    )
+    .unwrap();
+    let tape = record(root, b"echo axc\x1b[D\x7fb\x1b[C\rexit\r");
+    assert!(
+        tape.contains("Left\nBackspace\nType \"b\"\nRight\nEnter"),
+        "{tape}"
+    );
+    assert!(!tape.contains("exit"));
+    replay(root, format!("Output replay.txt\n{tape}\nWait@3s\n"));
     assert!(
         fs::read_to_string(root.join("replay.txt"))
             .unwrap()
             .contains("> echo abc\nabc\n>")
     );
+}
+
+#[test]
+fn raw_input_survives_quoting_and_key_translation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // Every Tape delimiter, UTF-8, modifiers, and the local Home/End keys.
+    let mut bytes = "abc'\"`123`\"'hello-风筝🍵한글".as_bytes().to_vec();
+    bytes.extend(
+        b"\x1b[A\x1b[B\x1b[C\x1b[D\x1b[Z\x1b[2~\x1b[3~\x1b[5~\x1b[6~\x1b[1;5D\x1b1\x1b.\x1bs\x1bm",
+    );
+    // BS and LF are aliases for Backspace and Enter. ESC starts a sequence.
+    bytes.extend((0..32).filter(|b| !matches!(b, 8 | 10 | 27)));
+    bytes.extend(b"\x7f!abc\x1b[Hdef\x1b[F!");
+    fs::write(
+        root.join("raw.sh"),
+        format!(
+            r#"set -eu
+stty raw -echo min 0 time 40
+printf 'RECORD> '
+dd bs=1 count={} of=pressed.bin 2>/dev/null
+printf '\r\nDONE\r\n'
+"#,
+            bytes.len()
+        ),
+    )
+    .unwrap();
+    fs::write(root.join(".bashrc"), "exec bash raw.sh\n").unwrap();
+    let tape = record(root, &bytes);
+    assert_eq!(fs::read(root.join("pressed.bin")).unwrap(), bytes);
+    fs::remove_file(root.join("pressed.bin")).unwrap();
+    fs::remove_file(root.join(".bashrc")).unwrap();
+    replay(
+        root,
+        format!(
+            r#"Output replay.txt Set Shell bash Set TypingSpeed 10ms
+Type "exec bash raw.sh" Enter
+Wait+Screen@4s /(?m)^RECORD>$/
+{tape}
+Wait+Screen@6s /(?m)^DONE$/
+Sleep 100ms"#
+        ),
+    );
+    assert_eq!(fs::read(root.join("pressed.bin")).unwrap(), bytes, "{tape}");
 }

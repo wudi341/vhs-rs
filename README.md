@@ -85,7 +85,7 @@ Sleep 1s
 - 用 `Output frames/` 保存 `frame-text-00001.png` 和 `frame-cursor-00001.png` 两层序列。设置 `LoopOffset` 后，首帧编号随偏移变化。用 `Screenshot image.png` 保存带背景、窗口栏和光标的合成图。
 - `Set Framerate` 设置终端采样频率，默认每秒 50 次。GIF、MP4 与 WebM 按对照环境中的原版节拍，每 40 毫秒展示一帧。脚本必须至少经历一次可见采样，否则会报 `no frames`。详见[时序说明](docs/compatibility.md)。
 - `Type` 和 `Copy` 会用一个空格连接相邻的字符串，包括跨行书写的字符串。使用引号可保留空格和关键字。组合键示例有 `Ctrl+Alt+Left`、`Alt+.` 和 `Shift+Tab`。数字和时间单位应加引号，如 `Shift+"1"`、`Ctrl+"s"`。
-- `Type Home` 会输入文字。文本后要按下 Home 键，请用 `Home 1`。`Env` 值和 `Require` 的程序名建议加引号，尤其是数字开头、保留字及绝对路径。
+- `Type Home` 会输入文字。文本后要按下 Home 键，请用 `Home 1`。`Home 1` 和 `End` 是本版扩展，生成的脚本在原版 v2.0.1 上无法直接执行。`Env` 值和 `Require` 的程序名建议加引号，尤其是数字开头、保留字及绝对路径。
 - 启动交互式程序后，建议用 `Wait+Screen@8s /Tell me a story[.]/` 这样的条件等待应用就绪。把正则换成目标程序的提示文字。若逐键输入会触发编辑器快捷键，保留非零的键入间隔。`Type@0ms` 逐键写入，但应用可能一次读走多个字符。
 - `vhs validate "examples/*.tape"` 只做语法检查与引用解析。程序可用性、字体、几何冲突等在录制时检查。
 - `vhs themes` 按原版习惯将主题名写入标准错误流。`vhs manual` 和 `vhs man` 在终端显示手册，重定向时输出 roff。
