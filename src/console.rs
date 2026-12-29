@@ -145,7 +145,8 @@ fn background_is_light() -> Option<bool> {
 /// redirected Tape or wait indefinitely for a terminal that cannot reply.
 #[cfg(unix)]
 fn background_is_light() -> Option<bool> {
-    use nix::poll::{PollFd, PollFlags, poll};
+    use nix::errno::Errno;
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
     use nix::sys::termios::{self, SetArg, Termios, tcgetattr, tcsetattr};
     use nix::unistd::{getpgrp, read, tcgetpgrp, ttyname};
     use std::io::Write;
@@ -177,24 +178,31 @@ fn background_is_light() -> Option<bool> {
     let mut out = io::stdout().lock();
     out.write_all(b"\x1b]11;?\x1b\\\x1b[6n").ok()?;
     out.flush().ok()?;
-    let deadline = Instant::now() + Duration::from_millis(120);
+    // Match the reference's five-second OSC timeout. A busy outer VHS can
+    // deliver the color and cursor reports separately. Restoring canonical
+    // mode too early would echo the remaining bytes at the shell prompt.
+    let deadline = Instant::now() + Duration::from_secs(5);
     let mut reply = [0; 96];
-    let mut n = 0;
-    while n < reply.len() {
-        let left = deadline.checked_duration_since(Instant::now())?;
-        if poll(&mut fds, left.as_millis() as u16).ok()? == 0 {
-            break;
+    let mut used = 0;
+    while used < reply.len() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let timeout = PollTimeout::try_from(remaining).ok()?;
+        match poll(&mut fds, timeout) {
+            Err(Errno::EINTR) => continue,
+            Err(_) | Ok(0) => break,
+            Ok(_) => {}
         }
-        let count = read(&stdin, &mut reply[n..]).ok()?;
-        if count == 0 {
-            break;
+        // Stop at the cursor report, leaving any later keystrokes queued.
+        match read(&stdin, &mut reply[used..=used]) {
+            Err(Errno::EINTR) => continue,
+            Err(_) | Ok(0) => break,
+            Ok(_) => used += 1,
         }
-        n += count;
-        if reply[n - 1] == b'R' {
+        if reply[0] != b'\x1b' || reply[used - 1] == b'R' {
             break;
         }
     }
-    light_rgb(&reply[..n])
+    light_rgb(&reply[..used])
 }
 
 #[cfg(unix)]

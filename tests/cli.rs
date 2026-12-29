@@ -64,6 +64,49 @@ fn png_size(path: &Path) -> (u32, u32) {
     (info.width, info.height)
 }
 
+#[cfg(unix)]
+#[test]
+fn delayed_color_reply_is_consumed_before_returning_to_the_shell() {
+    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+    use std::{io::Read, thread, time::Duration};
+
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("colors.tape"),
+        "Output log.txt Set Shell bash Hide Type 'x' Show Sleep 500ms",
+    )
+    .unwrap();
+    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_vhs"));
+    cmd.cwd(dir.path());
+    cmd.arg("colors.tape");
+    cmd.env("HOME", dir.path());
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("VHS_PUBLISH", "false");
+    cmd.env_remove("NO_COLOR");
+    cmd.env_remove("CLICOLOR");
+    let pair = native_pty_system().openpty(PtySize::default()).unwrap();
+    let mut reader = pair.master.try_clone_reader().unwrap();
+    let mut writer = pair.master.take_writer().unwrap();
+    let mut child = pair.slave.spawn_command(cmd).unwrap();
+    drop(pair.slave);
+
+    let query = b"\x1b]11;?\x1b\\\x1b[6n";
+    let mut output = vec![0; query.len()];
+    reader.read_exact(&mut output).unwrap();
+    assert_eq!(output, query);
+    // A busy outer recorder can return the two replies in multiple reads.
+    writer.write_all(b"\x1b]11;rgb:ffff/").unwrap();
+    thread::sleep(Duration::from_millis(250));
+    writer.write_all(b"ffff/ffff\x07").unwrap();
+    thread::sleep(Duration::from_millis(200));
+    writer.write_all(b"\x1b[2;1R").unwrap();
+    reader.read_to_end(&mut output).unwrap();
+    assert!(child.wait().unwrap().success());
+    let log = String::from_utf8_lossy(&output);
+    assert!(log.contains("\x1b[38;5;242mHide"), "{log:?}");
+    assert!(!log.contains("ffff") && !log.contains("[2;1R"), "{log:?}");
+}
+
 #[test]
 fn new_validate_manual_themes_completion() {
     let dir = tempfile::tempdir().unwrap();
