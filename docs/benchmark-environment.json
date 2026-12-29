@@ -1,0 +1,17 @@
+{
+  "kernel": "6.18.64",
+  "machine": "x86_64",
+  "monitor_cpu": 4,
+  "cpus": [
+    0,
+    1
+  ],
+  "sha256": {
+    "go": "a50e4046bcfea66512fcde2b090da54a345bed3aa133cba62fc78759b3a951f3",
+    "rust": "14fac83946579ee1c6e1a0b7879d4f1a56910d4dc2dc84db1768de15d6bf0c10",
+    "benchmark.tape": "2719db59a4dc39621d74d93cd84489720ecb64d91c38bb218dc35f2fd0932709",
+    "startup.tape": "b82be7161745d710b2647c80bdccf3cfe53da5ba8c8ea32abd8321e168bd661a",
+    "redraw.tape": "5760e580e3dc07bab6bf3723e7b03cdcca1985b421660cea8282d0ad0eaeb0e7",
+    "paint.sh": "5f9e20038b06542c0fb059ebfb3958fab399038c5741e646410a952e6e0b8c66"
+  }
+}

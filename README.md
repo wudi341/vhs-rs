@@ -10,6 +10,8 @@ Run VHS tapes with a native Rust terminal renderer. The `vhs` CLI records GIFs, 
 
 兼容性参照 [VHS v2.0.1](https://github.com/charmbracelet/vhs/tree/v2.0.1)。0.1.2 Linux 完整版实录了[全部 109 份上游示例](docs/recordings-0.1.2.csv)。106 份产出媒体，3 份错误脚本按预期失败。实时调度、应用的随机输出和字体会影响结果。另用固定的候选程序对 20 个末屏案例与 6 个时长案例做了[多轮对照](docs/repeated-recordings.md)，保留了[逐例数据](docs/repeated-v2.0.1.csv)和[已知差异](docs/compatibility.md)。
 
+在[同机对照](docs/benchmark.md)中，按相同节拍输入并生成 GIF 的耗时中位数为 Go 6.45 秒、Rust 2.61 秒。进程树采样峰值 PSS 中位数分别为 221.55 和 16.98 MiB。这个脚本的 Rust GIF 体积大了约 25%。这些数字来自同一台 Linux 主机上的 5 对实录。
+
 ## 开始使用
 
 ### 使用预编译程序
