@@ -76,9 +76,12 @@ fn delayed_color_reply_is_consumed_before_returning_to_the_shell() {
         "Output log.txt Set Shell bash Hide Type 'x' Show Sleep 500ms",
     )
     .unwrap();
-    let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_vhs"));
+    let mut cmd = CommandBuilder::new("bash");
     cmd.cwd(dir.path());
-    cmd.arg("colors.tape");
+    cmd.args(["--noprofile", "--norc", "-c"]);
+    cmd.arg(r#""$VHS" colors.tape && IFS= read -r -n 3 -t 3 keys && printf '<%s>' "$keys""#);
+    cmd.env("VHS", env!("CARGO_BIN_EXE_vhs"));
+    cmd.env_remove("BASH_ENV");
     cmd.env("HOME", dir.path());
     cmd.env("TERM", "xterm-256color");
     cmd.env("VHS_PUBLISH", "false");
@@ -99,12 +102,14 @@ fn delayed_color_reply_is_consumed_before_returning_to_the_shell() {
     thread::sleep(Duration::from_millis(250));
     writer.write_all(b"ffff/ffff\x07").unwrap();
     thread::sleep(Duration::from_millis(200));
-    writer.write_all(b"\x1b[2;1R").unwrap();
+    // A user can already be typing at the end of the cursor report.
+    writer.write_all(b"\x1b[2;1Rxyz").unwrap();
     reader.read_to_end(&mut output).unwrap();
     assert!(child.wait().unwrap().success());
     let log = String::from_utf8_lossy(&output);
     assert!(log.contains("\x1b[38;5;242mHide"), "{log:?}");
     assert!(!log.contains("ffff") && !log.contains("[2;1R"), "{log:?}");
+    assert!(log.ends_with("<xyz>"), "{log:?}");
 }
 
 #[test]
