@@ -550,6 +550,40 @@ Type "exit" Enter Sleep 250ms Type "typed after exit" Sleep 80ms
 
 #[cfg(unix)]
 #[test]
+fn shell_queries_before_and_after_setup_use_their_own_palette() {
+    if ["stty", "bash"].iter().any(|p| which::which(p).is_err()) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    // Fish makes an OSC 11 query before emitting its first prompt. Use a
+    // Bash prompt hook to reproduce the exchange without requiring Fish.
+    let probe = r#"set -eu
+stty raw -echo
+printf '\033]11;?\033\\\033[14t\033[18t\033[5n'
+IFS= read -rt 3 -d n reply
+printf '%s' "$reply" > "$1"
+stty sane
+"#;
+    fs::write(dir.path().join("probe.sh"), probe).unwrap();
+    let tape = r##"Output log.txt Set Shell bash Set Columns 42 Set Rows 12
+Set Theme {"background":"#123456"}
+Env PROMPT_COMMAND "if test ! -f before; then bash probe.sh before; fi"
+Type@6ms "bash probe.sh after && echo DONE" Enter
+Wait+Screen@5s /(?m)^DONE$/
+Sleep 80ms"##;
+    success(&stdin(&dir, &["-q"], tape));
+    let before = fs::read_to_string(dir.path().join("before")).unwrap();
+    let after = fs::read_to_string(dir.path().join("after")).unwrap();
+    assert_eq!(before, "\x1b]11;rgb:0000/0000/0000\x07\x1b[8;24;80t\x1b[0");
+    assert!(
+        after.starts_with("\x1b]11;rgb:1212/3434/5656\x07\x1b[4;"),
+        "{after:?}"
+    );
+    assert!(after.ends_with("t\x1b[8;12;42t\x1b[0"), "{after:?}");
+}
+
+#[cfg(unix)]
+#[test]
 fn child_gets_grid_dimensions_without_a_synthetic_pty_pixel_size() {
     if ["python3", "bash"].iter().any(|p| which::which(p).is_err()) {
         return;

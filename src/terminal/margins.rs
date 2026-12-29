@@ -32,6 +32,16 @@ impl Margins {
         (self.top + 1, self.bottom + 1)
     }
 
+    pub fn reset_tabs(term: &mut Screen, layout: Layout) {
+        let pos = term.grid().cursor.point.column;
+        term.clear_tabs(TabulationClearMode::All);
+        for col in (0..usize::from(layout.cols)).step_by(8) {
+            term.grid_mut().cursor.point.column = Column(col);
+            term.set_horizontal_tabstop();
+        }
+        term.grid_mut().cursor.point.column = pos;
+    }
+
     /// Alacritty shares vertical margins between the grids. Changing them
     /// also homes its cursor, so restore the newly active grid's position.
     pub fn restore(self, term: &mut Screen) {
@@ -135,14 +145,7 @@ impl Margins {
             // CVT saves with CSI s, but only DECRC (ESC 8) or mode 1048
             // restores the cursor. CSI u is reserved for the keyboard protocol.
             'u' => (),
-            'W' => {
-                term.clear_tabs(TabulationClearMode::All);
-                for col in (0..=full.right).step_by(8) {
-                    term.grid_mut().cursor.point.column = Column(col);
-                    term.set_horizontal_tabstop();
-                }
-                term.grid_mut().cursor.point = pos;
-            }
+            'W' => Self::reset_tabs(term, layout),
             '\t' | 'I' => {
                 // HT only moves the cursor. Writing a tab into a blank cell
                 // would also put it into text snapshots and Wait patterns.

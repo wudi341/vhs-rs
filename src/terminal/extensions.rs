@@ -29,6 +29,7 @@ pub const OVERLINE: Flags = Flags::from_bits_retain(1 << 15);
 pub(super) struct Extensions {
     parser: Parser,
     listener: Listener,
+    pub(super) starting: bool,
     region: [Option<Margins>; 2],
     primary_saved: Option<Cursor<Cell>>,
     primary_appearance: Appearance,
@@ -236,9 +237,12 @@ impl Perform for Listener {
 }
 
 impl Extensions {
-    pub(super) fn resized(&mut self, layout: Layout) -> String {
+    pub(super) fn resized(&mut self, term: &mut Term<VoidListener>, layout: Layout) -> String {
+        self.starting = false;
         self.region = [None; 2];
         self.primary_saved = None;
+        Margins::full(layout).restore(term);
+        Margins::reset_tabs(term, layout);
         if self.listener.modes.get(&(true, 2048)) == Some(&true) {
             resize_report(layout)
         } else {
@@ -371,6 +375,10 @@ impl Extensions {
                 .unwrap();
             }
             Request::Geometry(n) => {
+                // The cell size is unknown until after the shell prompt.
+                if self.starting && n != 18 {
+                    return;
+                }
                 let (h, w) = (layout.cell.h, layout.cell.w);
                 let (rows, cols) = (u32::from(layout.rows), u32::from(layout.cols));
                 match n {

@@ -94,7 +94,7 @@ pub fn record(plan: &Plan, layout: Layout, quiet: bool) -> Result<Timeline> {
     let mut r = Recorder {
         plan,
         session: Session::launch(s, initial, quiet)?,
-        term: Terminal::new(initial, s.theme.clone(), s.blink),
+        term: Terminal::startup(initial, s.blink),
         timeline: Timeline::default(),
         last: None,
         visible: true,
@@ -105,12 +105,12 @@ pub fn record(plan: &Plan, layout: Layout, quiet: bool) -> Result<Timeline> {
         local_copy: None,
     };
     r.ready()?;
-    if (initial.cols, initial.rows) != (layout.cols, layout.rows) {
-        let reply = r.term.resize_after_startup(layout);
-        if let Some(session) = &mut r.session {
+    let reply = r.term.finish_startup(layout, s.theme.clone());
+    if let Some(session) = &mut r.session {
+        if (initial.cols, initial.rows) != (layout.cols, layout.rows) {
             session.resize(layout)?;
-            session.write(reply.as_bytes())?;
         }
+        session.write(reply.as_bytes())?;
     }
     if !matches!(
         plan.actions.first().map(|c| &c.op),

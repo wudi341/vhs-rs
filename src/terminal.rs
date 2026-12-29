@@ -13,7 +13,7 @@ use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config, Osc52, Term, TermMode};
-use alacritty_terminal::vte::ansi::{self, CursorShape, CursorStyle, Timeout};
+use alacritty_terminal::vte::ansi::{self, CursorShape, CursorStyle, Handler, Timeout};
 
 use crate::{layout::Layout, theme::Theme};
 
@@ -59,6 +59,12 @@ pub struct Terminal {
 }
 
 impl Terminal {
+    pub fn startup(layout: Layout, blink: bool) -> Self {
+        let mut terminal = Self::new(layout, Theme::startup(), blink);
+        terminal.extensions.starting = true;
+        terminal
+    }
+
     pub fn new(layout: Layout, theme: Theme, blink: bool) -> Self {
         let config = Config {
             default_cursor_style: CursorStyle {
@@ -89,13 +95,23 @@ impl Terminal {
         *self.term.mode()
     }
 
-    pub fn resize_after_startup(&mut self, layout: Layout) -> String {
+    pub fn finish_startup(&mut self, layout: Layout, theme: Theme) -> String {
+        // VHS installs the sixteen ANSI colors at setup. An OSC override
+        // of a default color or an extended palette entry survives setup.
+        self.theme = theme;
+        for index in 0..16 {
+            self.term.reset_color(index);
+        }
         // The VHS startup resize preserves the upper left of the banner.
         // Clip it before resizing so the grid does not wrap discarded
         // columns or push the first lines into scrollback.
         let grid = self.term.grid_mut();
         let cols = usize::from(layout.cols);
         let rows = i32::from(layout.rows);
+        if grid.cursor.input_needs_wrap {
+            grid.cursor.point.column += 1;
+            grid.cursor.input_needs_wrap = false;
+        }
         grid.cursor.point.line = grid.cursor.point.line.min(Line(rows - 1));
         grid.cursor.point.column = grid.cursor.point.column.min(Column(cols - 1));
         if layout.cols != self.layout.cols {
@@ -116,7 +132,7 @@ impl Terminal {
             .grid_mut()
             .update_history(10000.min(2_000_000 / usize::from(layout.cols)));
         self.changed = true;
-        self.extensions.resized(layout)
+        self.extensions.resized(&mut self.term, layout)
     }
 
     pub fn feed(&mut self, bytes: &[u8]) -> String {
@@ -508,15 +524,43 @@ mod tests {
     }
 
     #[test]
+    fn startup_queries_precede_the_tape_theme_even_without_a_resize() {
+        let layout = term().layout;
+        let mut t = Terminal::startup(layout, false);
+        let query = b"\x1b]11;?\x1b\\\x1b]4;1;?\x07\x1b[14t\x1b[16t\x1b[18t";
+        assert_eq!(
+            t.feed(query),
+            "\x1b]11;rgb:0000/0000/0000\x07\x1b]4;1;rgb:8080/0000/0000\x1b\\\x1b[8;3;10t"
+        );
+        t.feed(b"\x1b]4;1;#123;42;#abc\x07\x1b]10;#456\x07\x1b[3g");
+        assert_eq!(t.feed(b"\x1b[?2048h"), "\x1b[48;3;10;0;0t");
+        assert_eq!(
+            t.finish_startup(layout, Theme::default()),
+            "\x1b[48;3;10;0;0t"
+        );
+        assert_eq!(
+            t.feed(query),
+            "\x1b]11;rgb:1717/1717/1717\x07\x1b]4;1;rgb:d7d7/4e4e/6f6f\x1b\\\x1b[4;72;120t\x1b[6;24;12t\x1b[8;3;10t"
+        );
+        assert_eq!(
+            t.feed(b"\x1b]4;42;?\x07\x1b]10;?\x07\t\x1b[6n"),
+            "\x1b]4;42;rgb:aaaa/bbbb/cccc\x1b\\\x1b]10;rgb:4444/5555/6666\x07\x1b[1;9R"
+        );
+    }
+
+    #[test]
     fn startup_resize_clips_the_banner_and_resets_the_scroll_region() {
         let mut t = term();
         t.feed(b"top-line\r\nmiddle\r\nbottom\x1b[2;3r\x1b[3;7H");
         assert_eq!(t.feed(b"\x1b[?2048h"), "\x1b[48;3;10;0;0t");
-        let resized = t.resize_after_startup(Layout {
-            rows: 2,
-            cols: 5,
-            ..t.layout
-        });
+        let resized = t.finish_startup(
+            Layout {
+                rows: 2,
+                cols: 5,
+                ..t.layout
+            },
+            Theme::default(),
+        );
         assert_eq!(resized, "\x1b[48;2;5;0;0t");
         assert_eq!(t.screen(), "top-l\nmiddl");
         assert_eq!(
