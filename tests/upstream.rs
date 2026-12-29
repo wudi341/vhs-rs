@@ -90,9 +90,14 @@ Set TypingSpeed 35ms
 Set CursorBlink false
 Set WaitTimeout 3s
 Env GREET "Hello"
-Type "stty size" Enter Wait
-Type "echo $GREET" Enter
-Wait+Screen /Hello/
+Type "stty size"
+Wait+Line /^> stty size$/
+Enter
+Wait+Screen /(?m)^8 30\n>$/
+Type "echo $GREET"
+Wait+Line /^> echo [$]GREET$/
+Enter
+Wait+Screen /(?m)^Hello\n>$/
 Sleep 150ms
 Screenshot grid.png
 Sleep 80ms
@@ -129,8 +134,29 @@ Sleep 80ms
         String::from_utf8_lossy(&old.1),
         String::from_utf8_lossy(&new.1)
     );
-    assert_eq!(old.2, new.2);
-    assert!(new.2.contains("\n8 30\n"));
+    // A write to the PTY may finish before Bash echoes the last character.
+    // Each Type/Enter snapshot must be between the two settled screens.
+    // Compare all eight rows exactly at the Wait and screenshot boundaries.
+    let separator = "─".repeat(80) + "\n";
+    let reference: Vec<_> = old.2.split_terminator(&separator).collect();
+    let recorded: Vec<_> = new.2.split_terminator(&separator).collect();
+    for screens in [&reference, &recorded] {
+        assert_eq!(screens.len(), 12);
+        assert!(screens.iter().all(|s| s.lines().count() == 8));
+        for i in [1, 3, 5, 7] {
+            let previous = screens[i - 1].trim_end_matches('\n');
+            let echo = screens[i].trim_end_matches('\n');
+            assert!(echo.starts_with(previous), "action {i}: {echo:?}");
+            assert!(screens[i + 1].starts_with(echo), "action {i}: {echo:?}");
+        }
+        assert_eq!(
+            screens[8],
+            "> stty size\n8 30\n> echo $GREET\nHello\n>\n\n\n\n"
+        );
+    }
+    for i in [0, 2, 4, 6, 8, 9, 10, 11] {
+        assert_eq!(reference[i], recorded[i], "action {i}");
+    }
     assert_eq!(old.3, new.3);
 }
 
