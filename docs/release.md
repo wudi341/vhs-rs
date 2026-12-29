@@ -41,7 +41,8 @@ export PATH="$MINGW/bin:$PATH"
 export CC_x86_64_pc_windows_gnullvm="$MINGW/bin/x86_64-w64-mingw32-clang"
 export AR_x86_64_pc_windows_gnullvm="$MINGW/bin/llvm-ar"
 export CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER="$CC_x86_64_pc_windows_gnullvm"
-export RUSTFLAGS="--remap-path-prefix=$PWD=/source --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+export RUSTFLAGS="--remap-path-prefix=$PWD=/source --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=/toolchain"
+export SOURCE_DATE_EPOCH="$(git log -1 --format=%ct HEAD)"
 
 mkdir -p dist
 mkdir dist/build-components
@@ -54,6 +55,8 @@ cp target/x86_64-pc-windows-gnullvm/release/vhs.exe dist/build-components/vhs.ex
 ```
 
 两次 Linux 构建共享输出路径，要在切换特性前保存完整程序。`musl-cc` 和 `musl-ar` 指能为该目标编译和归档的工具。参考 [rustc 源路径重映射](https://doc.rust-lang.org/rustc/command-line-arguments.html#--remap-path-prefix-remap-source-paths-in-output)，复查编译产物中是否含有个人路径。成功交叉编译仅表明程序能构建。原生运行、模拟环境和静态检查应分别记录。
+
+`SOURCE_DATE_EPOCH` 使用编译提交的 Unix 时间。本次 `38592bd` 对应 `1798563101`。LLVM-MinGW 生成的 PE 文件头包含链接时间。实测相同的源码在未指定这个变量的测试构建里只有时间戳不同，已经足以改变整个文件的 SHA-256。复核已发布的程序时，按 `BUILD.json` 的 `build_commit` 选择编译提交，使用干净的构建目录，避免复用早先的链接结果。
 
 ## 打包与验收
 
