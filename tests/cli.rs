@@ -505,6 +505,55 @@ fn recording_a_transcript_does_not_change_shell_completion_candidates() {
 
 #[cfg(unix)]
 #[test]
+fn redirected_progress_is_plain_unless_forced_and_quiet_stays_silent() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("progress.tape"),
+        "Output log.txt Set Shell bash Hide Type hello Show Sleep 110ms",
+    )
+    .unwrap();
+    for (force, disabled, quiet) in [
+        ("", "", false),
+        ("1", "", false),
+        ("1", "1", false),
+        ("1", "", true),
+    ] {
+        let mut command = vhs(&dir);
+        if quiet {
+            command.arg("-q");
+        }
+        let output = command
+            .env("VHS_PUBLISH", "false")
+            .env("CLICOLOR_FORCE", force)
+            .env("NO_COLOR", disabled)
+            .arg("progress.tape")
+            .output()
+            .unwrap();
+        success(&output);
+        if quiet {
+            assert!(output.stdout.is_empty() && output.stderr.is_empty());
+        } else if force == "1" && disabled.is_empty() {
+            assert_eq!(output.stderr, b"\x1b[90mFile: progress.tape\x1b[0m\n");
+            assert!(
+                output
+                    .stdout
+                    .starts_with(b"\x1b[94mOutput\x1b[0m .txt \x1b[92mlog.txt\x1b[0m\n")
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("\x1b[90mType hello\x1b[0m"));
+        } else {
+            assert_eq!(output.stderr, b"File: progress.tape\n");
+            assert!(!output.stdout.contains(&0x1b));
+        }
+        assert!(
+            !fs::read(dir.path().join("log.txt"))
+                .unwrap()
+                .contains(&0x1b)
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn source_env_wait_and_text_snapshots() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("part.tape"),"Output skip.gif\nSet Shell bash\nSet Rows 8 Set Columns 30\nSet WaitPattern />$/ Set WaitTimeout 2s").unwrap();

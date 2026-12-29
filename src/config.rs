@@ -224,7 +224,7 @@ impl Plan {
                 }
             }
             if !quiet {
-                println!("{command}");
+                crate::console::command(&command, false);
             }
         }
         if !overrides.is_empty() {

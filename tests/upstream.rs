@@ -416,6 +416,70 @@ read -rn1
     assert_eq!(capture(Path::new(env!("CARGO_BIN_EXE_vhs"))), expected);
 }
 
+/// Like publish/publish.tape, but only render the inner GIF locally. The
+/// outer renderer is identical on both sides, isolating the inner CLI's SGR.
+#[cfg(unix)]
+#[test]
+#[ignore = "set VHS_REFERENCE_BIN to v2.0.1 and install Bash and FFmpeg"]
+fn nested_recording_has_the_same_colored_progress_on_a_pty() {
+    let reference = PathBuf::from(std::env::var_os("VHS_REFERENCE_BIN").unwrap())
+        .canonicalize()
+        .unwrap();
+    let native = Path::new(env!("CARGO_BIN_EXE_vhs"));
+    let capture = |inner: &Path, background: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("cassette.tape"),
+            r#"Output clip.gif
+Set Shell bash Set Width 400 Set Height 200 Set Padding 10
+Hide Type@3ms "hidden" Ctrl+C Show Type@5ms "hello" Sleep 200ms"#,
+        )
+        .unwrap();
+        let script = format!(
+            r#"Output log.txt
+Set Shell bash Set Rows 20 Set Columns 70 Set FontSize 16 Set CursorBlink false
+Set Theme {{ "background":"{background}" }}
+Hide Type@2ms '"$INNER" cassette.tape && echo RENDERED' Enter
+Wait+Screen@30s /(?m)^RENDERED\n>$/
+Show Sleep 100ms Screenshot log.png"#
+        );
+        fs::write(dir.path().join("outer.tape"), script).unwrap();
+        let output = Command::new(native)
+            .args(["-q", "outer.tape"])
+            .current_dir(dir.path())
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", dir.path())
+            .env("TMPDIR", dir.path())
+            .env("LANG", "C.UTF-8")
+            .env("VHS_PUBLISH", "false")
+            .env("INNER", inner)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let transcript = fs::read_to_string(dir.path().join("log.txt")).unwrap();
+        assert!(
+            transcript.contains("Creating clip.gif...\nRENDERED\n>"),
+            "{transcript}"
+        );
+        let picture = fs::read(dir.path().join("log.png")).unwrap();
+        (transcript, picture)
+    };
+    for background in ["#171717", "#eeeeee"] {
+        let expected = capture(&reference, background);
+        let actual = capture(native, background);
+        assert_eq!(expected.0, actual.0, "{background}");
+        assert!(
+            expected.1 == actual.1,
+            "progress colors differ on {background}"
+        );
+    }
+}
+
 /// A PTY can merge adjacent writes. Check the producer's write boundaries
 /// directly so this test does not depend on when a TUI happens to read.
 #[cfg(target_os = "linux")]

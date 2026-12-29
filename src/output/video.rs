@@ -62,7 +62,7 @@ impl Video {
                 continue;
             };
             if !quiet {
-                eprintln!("Creating {}...", path.display());
+                crate::console::status(format_args!("Creating {}...", path.display()));
             }
             let dest = Staged::new(path)?;
             command.args(["-map", "0:v", "-an", "-pix_fmt", "yuv420p"]);

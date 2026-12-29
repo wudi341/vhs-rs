@@ -1,4 +1,5 @@
 mod config;
+mod console;
 mod interactive;
 mod keys;
 mod layout;
@@ -160,7 +161,7 @@ fn run(cli: Cli) -> Result<()> {
             let (name, input) = match cli.file {
                 Some(name) if name != Path::new("-") => {
                     if !cli.quiet {
-                        eprintln!("File: {}", name.display());
+                        console::status(format_args!("File: {}", name.display()));
                     }
                     let mut path = name.into_os_string();
                     if !path.to_string_lossy().ends_with(".tape") {
@@ -185,7 +186,7 @@ fn run(cli: Cli) -> Result<()> {
             ctrlc::set_handler(|| CANCELLED.store(true, Ordering::Relaxed))?;
             render_plan(&plan, cli.quiet)?;
             if !cli.quiet && !cli.publish && std::env::var_os("VHS_PUBLISH").is_none() {
-                eprintln!("Host your GIF on vhs.charm.sh: vhs publish <file>.gif");
+                console::hint();
             }
             if (cli.publish || std::env::var("VHS_PUBLISH").as_deref() == Ok("true"))
                 && let Some(file) = &plan.outputs.gif

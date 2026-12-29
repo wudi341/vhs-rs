@@ -67,7 +67,7 @@ pub fn save(
         .as_deref()
         .map(|path| {
             if !quiet {
-                eprintln!("Creating {}...", path.display());
+                crate::console::status(format_args!("Creating {}...", path.display()));
             }
             animation::Animation::new(path, layout.width, layout.height)
         })

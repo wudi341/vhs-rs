@@ -121,7 +121,7 @@ pub fn record(plan: &Plan, layout: Layout, quiet: bool) -> Result<Timeline> {
     let executed = plan.actions.iter().try_for_each(|command| -> Result<()> {
         plan.check()?;
         if !quiet {
-            println!("{command}");
+            crate::console::command(command, !r.visible);
         }
         r.execute(&command.op)
             .with_context(|| format!("{}: {}", command.at, command.text))?;
