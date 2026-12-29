@@ -1,5 +1,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -160,12 +164,21 @@ impl Settings {
 }
 
 pub struct Plan {
+    pub cancelled: Arc<AtomicBool>,
     pub settings: Settings,
     pub outputs: Outputs,
     pub actions: Vec<Command>,
 }
 
 impl Plan {
+    pub fn check(&self) -> Result<()> {
+        ensure!(
+            !self.cancelled.load(Ordering::Relaxed),
+            "recording cancelled"
+        );
+        crate::check_cancelled()
+    }
+
     /// Do all fallible setup before starting the shell. Env is scoped to this
     /// recording, including when multiple SSH sessions run concurrently.
     pub fn build(commands: Vec<Command>, overrides: &[PathBuf], quiet: bool) -> Result<Self> {
@@ -235,6 +248,7 @@ impl Plan {
             which::which("ffmpeg").context("ffmpeg is required to encode MP4 or WebM")?;
         }
         Ok(Self {
+            cancelled: Arc::default(),
             settings,
             outputs,
             actions,

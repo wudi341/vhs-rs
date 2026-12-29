@@ -10,8 +10,12 @@ default-run = "vhs"
 name = "vhs"
 path = "src/main.rs"
 
+[features]
+default = ["ssh"]
+ssh = ["dep:rand", "dep:russh", "dep:tokio", "dep:nix"]
+
 [dependencies]
-alacritty_terminal = { version = "0.26", default-features = false }
+alacritty_terminal = "0.26"
 anyhow = "1"
 arboard = { version = "3.6", default-features = false }
 clap = { version = "4.5", features = ["derive"] }
@@ -22,13 +26,20 @@ fontdb = "0.24"
 gif = { version = "0.14", default-features = false, features = ["std", "raii_no_panic"] }
 glob = "0.3"
 png = "0.18"
+postcard = { version = "1.2", default-features = false, features = ["use-std"] }
 portable-pty = "0.9"
+rand = { version = "0.10", optional = true }
 regex = "1"
+russh = { version = "0.67", default-features = false, features = ["ring", "cipher-aes-gcm"], optional = true }
 serde_json = "1"
 strsim = "0.11"
 swash = "0.2"
 tempfile = "3"
+tokio = { version = "1", features = ["rt", "macros", "fs", "process", "io-util", "net", "sync", "time"], optional = true }
 which = "8"
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", features = ["user", "signal"], optional = true }
 
 [profile.release]
 lto = "thin"

@@ -23,6 +23,7 @@ pub struct Renderer {
     pub cursor: Canvas,
     pub composed: Canvas,
     layout: Layout,
+    clip: window::Clip,
     fonts: Fonts,
     previous: Option<Arc<Snapshot>>,
 }
@@ -30,8 +31,10 @@ pub struct Renderer {
 impl Renderer {
     pub fn new(settings: &Settings, layout: Layout, fonts: Fonts) -> Result<Self> {
         let (w, h) = (layout.content_width(), layout.content_height());
+        let (composed, clip) = window::background(settings, layout)?;
         Ok(Self {
-            composed: window::background(settings, layout)?,
+            composed,
+            clip,
             text: Canvas::new(w, h, [0; 4]),
             cursor: Canvas::new(w, h, [0; 4]),
             layout,
@@ -118,18 +121,25 @@ impl Renderer {
             }
         }
         let offset = layout.inset as usize;
+        let cursor_y = frame.cursor.map(|cur| y0 as u32 + cur.y as u32 * h);
         for y in 0..self.text.height {
             let row = self.composed.row_mut(y + layout.inset + layout.bar);
-            let dest = &mut row[offset..offset + self.text.width as usize];
-            dest.copy_from_slice(self.text.row_mut(y));
-            if frame.cursor.is_some() {
-                for (target, &overlay) in dest.iter_mut().zip(self.cursor.row_mut(y).iter()) {
+            let start = self.clip.skip[y as usize];
+            let end = self.text.width as usize - start;
+            if start >= end {
+                continue;
+            }
+            let dest = &mut row[offset + start..offset + end];
+            dest.copy_from_slice(&self.text.row_mut(y)[start..end]);
+            if cursor_y.is_some_and(|top| (top..top + h).contains(&y)) {
+                for (target, &overlay) in dest.iter_mut().zip(&self.cursor.row_mut(y)[start..end]) {
                     if overlay[3] != 0 {
                         *target = overlay;
                     }
                 }
             }
         }
+        self.clip.smooth(&mut self.composed);
         self.previous = Some(frame.clone());
     }
 }
@@ -201,6 +211,9 @@ fn decorations(
 ) {
     let width = cell_width(c, cell.w);
     let stroke = cell.stroke.min(cell.h);
+    if c.flags.contains(crate::terminal::OVERLINE) {
+        dst.rect(x, y + cell.top, width, stroke, fg);
+    }
     if c.flags.contains(Flags::STRIKEOUT) {
         dst.rect(
             x,
@@ -248,5 +261,88 @@ fn decorations(
         if c.flags.contains(Flags::DOUBLE_UNDERLINE) {
             dst.rect(x, (uy + (2 * stroke) as i32).min(bottom), width, stroke, ul);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terminal::Terminal;
+    use std::time::Instant;
+
+    #[test]
+    fn image_margin_and_corners_clip_both_layers_without_padding() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("margin.png");
+        let mut image = Canvas::new(2, 2, opaque([8, 9, 10]));
+        image.pixels[3] = opaque([120, 30, 20]);
+        image.png(std::fs::File::create(&path).unwrap()).unwrap();
+        let s = Settings {
+            width: Some(310),
+            height: Some(160),
+            margin: 10,
+            margin_fill: path.to_string_lossy().into(),
+            radius: 22,
+            padding: 0,
+            ..Settings::default()
+        };
+        let (fonts, cell) = Fonts::new(&s).unwrap();
+        let layout = Layout::new(&s, cell).unwrap();
+        let mut r = Renderer::new(&s, layout, fonts).unwrap();
+        let mut term = Terminal::new(layout, s.theme.clone(), false);
+        for bytes in [b"".as_slice(), b"\x1b[44m\x1b[2J", b"\x1b[2;5Htest"] {
+            term.feed(bytes);
+            r.draw(&Arc::new(term.snapshot(None, Instant::now()).unwrap()));
+            assert_eq!(r.composed.pixels[0], [8, 9, 10, 255]);
+            assert_eq!(r.composed.pixels[10 * 310 + 10], [8, 9, 10, 255]);
+            assert_eq!(r.composed.pixels[149 * 310 + 299], [120, 30, 20, 255]);
+            assert_eq!(
+                r.composed.pixels[10 * 310 + 170],
+                opaque(s.theme.background())
+            );
+        }
+    }
+
+    #[test]
+    fn ansi_colors_blocks_underline_and_cursor() {
+        let s = Settings {
+            columns: Some(12),
+            rows: Some(3),
+            font_size: 20,
+            padding: 4,
+            ..Settings::default()
+        };
+        let (fonts, cell) = Fonts::new(&s).unwrap();
+        let layout = Layout::new(&s, cell).unwrap();
+        let mut term = Terminal::new(layout, s.theme.clone(), false);
+        let mut r = Renderer::new(&s, layout, fonts).unwrap();
+        term.feed(
+            "\x1b[1;31m█\x1b[0;38;5;46m█\x1b[38;2;33;44;55m█\x1b[0;7m \x1b[0;4m \x1b[m".as_bytes(),
+        );
+        r.draw(&Arc::new(term.snapshot(None, Instant::now()).unwrap()));
+        let (x, y) = layout.origin();
+        let sample = |n: u32, dy: u32| {
+            ((y as u32 + dy) * r.text.width + x as u32 + cell.w * n + cell.w / 2) as usize
+        };
+        for (i, color) in [
+            s.theme.indexed(9),
+            [0, 255, 0],
+            [33, 44, 55],
+            s.theme.indexed(256),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(r.text.pixels[sample(i as u32, cell.h / 2)], opaque(color));
+        }
+        assert!((0..cell.h).any(|dy| r.text.pixels[sample(4, dy)] == opaque(s.theme.indexed(256))));
+        assert_eq!(
+            r.cursor.pixels[sample(5, cell.h / 2)],
+            opaque(s.theme.cursor())
+        );
+        assert_eq!(r.cursor.pixels[sample(3, cell.h / 2)], [0; 4]);
+        term.feed(b"\x1b[?25l");
+        r.draw(&Arc::new(term.snapshot(None, Instant::now()).unwrap()));
+        assert!(r.cursor.pixels.iter().all(|p| p[3] == 0));
     }
 }

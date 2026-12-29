@@ -19,6 +19,11 @@ pub struct Session {
 impl Session {
     pub fn launch(settings: &Settings, layout: Layout) -> Result<Self> {
         let mut cmd = shell(&settings.shell)?;
+        for variable in ["PS1", "PROMPT", "BASH_SILENCE_DEPRECATION_WARNING"] {
+            if let Some(value) = std::env::var_os(variable) {
+                cmd.env(variable, value);
+            }
+        }
         for (k, v) in &settings.env {
             cmd.env(k, v);
         }

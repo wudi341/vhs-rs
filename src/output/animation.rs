@@ -268,3 +268,58 @@ fn reduce(pixels: &[Pixel]) -> (Vec<u8>, Vec<u8>) {
         .collect();
     (palette, indices)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn difference_uses_minimum_rectangle_and_transparency() {
+        let mut canvas = Canvas::new(12, 9, [22, 22, 22, 255]);
+        let mut previous = canvas.pixels.clone();
+        canvas.rect(4, 3, 1, 1, [255, 0, 0]);
+        canvas.rect(6, 4, 1, 1, [0, 255, 0]);
+        let frame = difference(&mut previous, &canvas);
+        assert_eq!(
+            (frame.left, frame.top, frame.width, frame.height),
+            (4, 3, 3, 2)
+        );
+        assert_eq!(frame.buffer.as_ref(), [1, 0, 0, 0, 0, 2]);
+        assert_eq!(previous, canvas.pixels);
+        let same = difference(&mut previous, &canvas);
+        assert_eq!(same.buffer.as_ref(), [0]);
+    }
+
+    #[test]
+    fn large_palette_is_bounded_and_deterministic() {
+        let pixels: Vec<_> = (0..4096)
+            .map(|v| [(v & 255) as u8, (v >> 4) as u8, (v % 43) as u8, 255])
+            .collect();
+        let (palette, indices) = quantize(&pixels);
+        assert_eq!(palette.len(), 768);
+        assert!(indices.iter().all(|&i| i > 0));
+        assert_eq!((palette, indices), quantize(&pixels));
+    }
+
+    #[test]
+    fn cumulative_timing_and_long_idle_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.gif");
+        let mut gif = Animation::new(&path, 16, 8, 24.).unwrap();
+        let mut image = Canvas::new(16, 8, [4, 4, 4, 255]);
+        for i in 0..24 {
+            image.rect(i % 16, 0, 1, 1, [0, i as u8, 0]);
+            gif.push(&image, 1).unwrap();
+        }
+        gif.push(&image, 24 * 700).unwrap();
+        gif.finish().unwrap();
+        let mut decoder = gif::DecodeOptions::new()
+            .read_info(File::open(path).unwrap())
+            .unwrap();
+        let mut cs = 0;
+        while let Some(frame) = decoder.read_next_frame().unwrap() {
+            cs += u32::from(frame.delay);
+        }
+        assert_eq!(cs, 70_100);
+    }
+}

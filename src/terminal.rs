@@ -1,5 +1,8 @@
 //! The terminal has a single owner. PTY bytes, key presses and frame sampling
 //! are ordered by the recorder, so a screenshot never races the next action.
+mod extensions;
+pub use extensions::OVERLINE;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -45,6 +48,7 @@ pub struct Snapshot {
 pub struct Terminal {
     term: Term<Replies>,
     parser: Processor,
+    extensions: extensions::Extensions,
     replies: Replies,
     layout: Layout,
     theme: Theme,
@@ -70,6 +74,7 @@ impl Terminal {
         Self {
             term,
             parser: Processor::default(),
+            extensions: extensions::Extensions::default(),
             replies,
             layout,
             theme,
@@ -85,7 +90,13 @@ impl Terminal {
 
     pub fn feed(&mut self, bytes: &[u8]) -> String {
         if !bytes.is_empty() {
-            self.parser.advance(&mut self.term, bytes);
+            self.extensions.feed(
+                bytes,
+                &mut self.parser,
+                &mut self.term,
+                &self.replies,
+                self.layout,
+            );
             self.changed = true;
         }
         if self
@@ -103,7 +114,12 @@ impl Terminal {
                 Event::PtyWrite(s) => reply.push_str(&s),
                 Event::ColorRequest(index, format) => {
                     let [r, g, b] = self.theme.overrides(self.term.colors()).indexed(index);
-                    reply.push_str(&format(Rgb { r, g, b }));
+                    let mut response = format(Rgb { r, g, b });
+                    if index < 256 && response.ends_with('\x07') {
+                        response.pop();
+                        response.push_str("\x1b\\");
+                    }
+                    reply.push_str(&response);
                 }
                 Event::TextAreaSizeRequest(format) => {
                     let layout = self.layout;
@@ -297,5 +313,57 @@ mod tests {
             .unwrap();
         assert!(blink.cursor.is_none());
         assert!(Arc::ptr_eq(&frame.rows[0], &blink.rows[0]));
+    }
+
+    #[test]
+    fn joined_emoji_take_two_cells_even_across_reads() {
+        for cluster in ["👨‍👩‍👧‍👦", "👋🏽", "🇨🇳", "☀️", "🦀"] {
+            let mut t = term();
+            for &byte in cluster.as_bytes() {
+                t.feed(&[byte]);
+            }
+            assert_eq!(t.current_line(), cluster);
+            assert_eq!(t.feed(b"\x1b[6n"), "\x1b[1;3R", "{cluster}");
+            t.feed(b"x");
+            assert_eq!(t.current_line(), format!("{cluster}x"));
+        }
+    }
+
+    #[test]
+    fn supplemental_queries_survive_fragmentation() {
+        let mut t = term();
+        let cases = [
+            ("\x1b[16t", "\x1b[6;24;12t"),
+            ("\x1bP$qm\x1b\\", "\x1bP1$r0m\x1b\\"),
+            ("\x1bP$qr\x1b\\", "\x1bP1$r1;3r\x1b\\"),
+            ("\x1b[2;3r\x1bP$qr\x1b\\", "\x1bP1$r2;3r\x1b\\"),
+            ("\x1b[4 q\x1bP$q q\x1b\\", "\x1bP1$r4 q\x1b\\"),
+            ("\x1bP$qx\x1b\\", "\x1bP0$r\x1b\\"),
+            (
+                "\x1b]4;1;#010203\x1b\\\x1b]4;1;?\x07",
+                "\x1b]4;1;rgb:0101/0202/0303\x1b\\",
+            ),
+            (
+                "\x1b]104;1\x1b\\\x1b]4;1;?\x07",
+                "\x1b]4;1;rgb:d7d7/4e4e/6f6f\x1b\\",
+            ),
+        ];
+        for (input, want) in cases {
+            let got: String = input.as_bytes().iter().map(|&b| t.feed(&[b])).collect();
+            assert_eq!(got, want, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn overline_is_independent_of_truecolor() {
+        let mut t = term();
+        t.feed(b"\x1b[53mA\x1b[38;2;0;0;55mB\x1b[55mC\x1b[38;5;53mD\x1b[53;0mE");
+        let flags: Vec<_> = t
+            .row(0)
+            .iter()
+            .take(5)
+            .map(|c| c.flags.contains(OVERLINE))
+            .collect();
+        assert_eq!(flags, [true, true, false, false, false]);
     }
 }

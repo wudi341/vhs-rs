@@ -27,11 +27,11 @@ pub fn save(
     }
     let mut renderer = Renderer::new(&plan.settings, layout, fonts)?;
     for (path, snapshot) in &timeline.shots {
-        check_cancelled()?;
+        plan.check()?;
         if !quiet {
             eprintln!("Creating {}...", path.display());
         }
-        renderer.draw(snapshot);
+        renderer.draw(&timeline.load(*snapshot)?);
         let file = Staged::new(path)?;
         let mut writer = BufWriter::new(file.file()?);
         renderer.composed.png(&mut writer)?;
@@ -57,8 +57,8 @@ pub fn save(
         fs::create_dir_all(dir)?;
     }
     for run in &timeline.runs {
-        check_cancelled()?;
-        renderer.draw(&run.frame);
+        plan.check()?;
+        renderer.draw(&timeline.load(run.frame)?);
         if let Some(dir) = &plan.outputs.frames {
             write_frames(dir, frame_no, run.ticks, &renderer.text, &renderer.cursor)?;
         }

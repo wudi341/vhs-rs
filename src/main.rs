@@ -6,6 +6,7 @@ mod output;
 mod pty;
 mod recorder;
 mod render;
+mod ssh;
 mod tape;
 mod terminal;
 mod theme;
@@ -16,7 +17,7 @@ use std::io::{self, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::{ArgAction, CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 
@@ -136,7 +137,7 @@ fn run(cli: Cli) -> Result<()> {
                 }
             }
         }
-        Some(Action::Manual) => println!("{}", include_str!("../assets/manual.txt")),
+        Some(Action::Manual) => manual()?,
         Some(Action::Completion { shell }) => {
             clap_complete::generate(shell, &mut Cli::command(), "vhs", &mut io::stdout());
         }
@@ -144,7 +145,8 @@ fn run(cli: Cli) -> Result<()> {
             ctrlc::set_handler(|| CANCELLED.store(true, Ordering::Relaxed))?;
             interactive::record(shell)?;
         }
-        Some(_) => bail!("unavailable"),
+        Some(Action::Publish { gif }) => ssh::publish(&gif, cli.quiet)?,
+        Some(Action::Serve) => ssh::serve(cli.quiet)?,
         None => {
             let (name, input) = match cli.file {
                 Some(name) if name != Path::new("-") => {
@@ -172,21 +174,31 @@ fn run(cli: Cli) -> Result<()> {
             let commands = tape::parse(&name, &input)?;
             let plan = Plan::build(commands, &cli.output, cli.quiet)?;
             ctrlc::set_handler(|| CANCELLED.store(true, Ordering::Relaxed))?;
-            let (fonts, cell) = Fonts::new(&plan.settings)?;
-            let layout = Layout::new(&plan.settings, cell)?;
-            let timeline = recorder::record(&plan, layout, cli.quiet)?;
-            output::save(&plan, layout, fonts, &timeline, cli.quiet)?;
-            if !cli.quiet {
-                eprintln!(
-                    "{}x{} ({}x{}) {} samples",
-                    layout.width,
-                    layout.height,
-                    layout.cols,
-                    layout.rows,
-                    timeline.runs.iter().map(|r| r.ticks).sum::<u64>()
-                );
+            render_plan(&plan, cli.quiet)?;
+            if (cli.publish || std::env::var("VHS_PUBLISH").as_deref() == Ok("true"))
+                && let Some(file) = &plan.outputs.gif
+            {
+                ssh::publish(file, cli.quiet)?;
             }
         }
+    }
+    Ok(())
+}
+
+fn render_plan(plan: &Plan, quiet: bool) -> Result<()> {
+    let (fonts, cell) = Fonts::new(&plan.settings)?;
+    let layout = Layout::new(&plan.settings, cell)?;
+    let timeline = recorder::record(plan, layout, quiet)?;
+    output::save(plan, layout, fonts, &timeline, quiet)?;
+    if !quiet {
+        eprintln!(
+            "{}x{} ({}x{}) {} samples",
+            layout.width,
+            layout.height,
+            layout.cols,
+            layout.rows,
+            timeline.runs.iter().map(|r| r.ticks).sum::<u64>()
+        );
     }
     Ok(())
 }
@@ -227,4 +239,33 @@ fn quote_path(path: &str) -> Result<String> {
         .find(|c| !path.contains(*c))
         .context("cannot quote output path")?;
     Ok(format!("{delimiter}{path}{delimiter}"))
+}
+
+fn manual() -> Result<()> {
+    use std::io::Write;
+    let text = include_str!("../assets/manual.txt");
+    let mut out = io::stdout().lock();
+    if out.is_terminal() {
+        out.write_all(text.as_bytes())?;
+        return Ok(());
+    }
+    writeln!(out, ".TH VHS 1")?;
+    for line in text.lines().skip(1) {
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with(' ') {
+            writeln!(
+                out,
+                "{}",
+                line.strip_prefix("    ")
+                    .unwrap_or(line)
+                    .replace('\\', r"\e")
+            )?;
+        } else {
+            writeln!(out, ".SH {line}\n.nf")?;
+        }
+    }
+    writeln!(out, ".fi")?;
+    Ok(())
 }

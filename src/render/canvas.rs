@@ -75,7 +75,7 @@ impl Canvas {
             }
             Content::Color | Content::SubpixelMask => {
                 for (dy, row) in image.data.chunks_exact(width * 4).enumerate() {
-                    for (dx, pixel) in row.chunks_exact(4).enumerate() {
+                    for (dx, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
                         self.blend(
                             x + dx as i32,
                             y + dy as i32,

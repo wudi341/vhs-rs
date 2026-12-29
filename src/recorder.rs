@@ -7,7 +7,6 @@ use anyhow::{Context, Result, bail, ensure};
 use arboard::Clipboard;
 use regex::Regex;
 
-use crate::check_cancelled;
 use crate::config::Plan;
 use crate::keys::{Key, Modifiers};
 use crate::layout::Layout;
@@ -28,6 +27,7 @@ pub fn record(plan: &Plan, layout: Layout, quiet: bool) -> Result<Timeline> {
         .map(|t| t.file().map(BufWriter::new))
         .transpose()?;
     let mut r = Recorder {
+        plan,
         session: Session::launch(s, layout)?,
         term: Terminal::new(layout, s.theme.clone(), s.blink),
         timeline: Timeline::default(),
@@ -43,11 +43,11 @@ pub fn record(plan: &Plan, layout: Layout, quiet: bool) -> Result<Timeline> {
     r.ready()?;
     r.next = Instant::now() + r.interval;
     for command in &plan.actions {
-        check_cancelled()?;
+        plan.check()?;
         if !quiet {
             println!("{}", command.text);
         }
-        r.execute(&command.op, plan)
+        r.execute(&command.op)
             .with_context(|| format!("{}: {}", command.at, command.text))?;
         if let Some(file) = &mut transcript
             && r.visible
@@ -78,11 +78,12 @@ pub fn record(plan: &Plan, layout: Layout, quiet: bool) -> Result<Timeline> {
     Ok(r.timeline)
 }
 
-struct Recorder {
+struct Recorder<'a> {
+    plan: &'a Plan,
     session: Session,
     term: Terminal,
     timeline: Timeline,
-    last: Option<Arc<Snapshot>>,
+    last: Option<(usize, Arc<Snapshot>)>,
     visible: bool,
     capture: bool,
     interval: Duration,
@@ -92,7 +93,7 @@ struct Recorder {
     local_copy: Option<String>,
 }
 
-impl Recorder {
+impl Recorder<'_> {
     fn ready(&mut self) -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut last = None;
@@ -110,34 +111,38 @@ impl Recorder {
     }
 
     fn pump(&mut self, timeout: Duration) -> Result<bool> {
-        check_cancelled()?;
+        self.plan.check()?;
         let bytes = self.session.read(timeout)?;
         let reply = self.term.feed(bytes.as_deref().unwrap_or_default());
         self.session.write(reply.as_bytes())?;
         Ok(bytes.is_some())
     }
 
-    fn snapshot(&mut self, now: Instant) -> Arc<Snapshot> {
-        if let Some(frame) = self.term.snapshot(self.last.as_deref(), now) {
-            self.last = Some(Arc::new(frame));
+    fn snapshot(&mut self, now: Instant) -> Result<usize> {
+        let previous = self.last.as_ref().map(|(_, frame)| frame.as_ref());
+        if let Some(frame) = self.term.snapshot(previous, now) {
+            let frame = Arc::new(frame);
+            let id = self.timeline.store(&frame, previous)?;
+            self.last = Some((id, frame));
         }
-        self.last.as_ref().unwrap().clone()
+        Ok(self.last.as_ref().unwrap().0)
     }
 
-    fn sample(&mut self, now: Instant) {
+    fn sample(&mut self, now: Instant) -> Result<()> {
         if self.capture && self.visible {
             while self.next <= now {
-                let frame = self.snapshot(self.next);
+                let frame = self.snapshot(self.next)?;
                 self.timeline.push(frame);
                 self.next += self.interval;
             }
         }
+        Ok(())
     }
 
     fn advance(&mut self, deadline: Instant, condition: Option<(bool, &Regex)>) -> Result<()> {
         loop {
             let now = Instant::now();
-            self.sample(now);
+            self.sample(now)?;
             if let Some((screen, pattern)) = condition {
                 let value = if screen {
                     self.term.screen()
@@ -208,12 +213,13 @@ impl Recorder {
             Instant::now() + self.interval
         };
         self.advance(when, None)?;
-        let snapshot = self.snapshot(when);
+        let snapshot = self.snapshot(when)?;
         self.timeline.shots.push((path.to_owned(), snapshot));
         Ok(())
     }
 
-    fn execute(&mut self, op: &Op, plan: &Plan) -> Result<()> {
+    fn execute(&mut self, op: &Op) -> Result<()> {
+        let plan = self.plan;
         match op {
             Op::Env(..) => {} // Already passed to the child before startup.
             Op::Set(Setting::TypingSpeed(t)) => self.typing = *t,

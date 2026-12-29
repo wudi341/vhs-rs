@@ -2,13 +2,38 @@ use std::path::Path;
 
 use anyhow::Result;
 
-use super::canvas::{Canvas, opaque};
+use super::canvas::{Canvas, Pixel, opaque};
 use crate::config::Settings;
 use crate::layout::Layout;
 use crate::tape::Bar;
 use crate::theme;
 
-pub fn background(s: &Settings, layout: Layout) -> Result<Canvas> {
+/// Fully masked pixels stay untouched during the layer copy. Only partially
+/// covered pixels need blending with the original margin image on each frame.
+pub struct Clip {
+    pub skip: Vec<usize>,
+    edge: Vec<(usize, Pixel, u8)>,
+}
+
+impl Clip {
+    pub fn smooth(&self, output: &mut Canvas) {
+        for &(index, original, opacity) in &self.edge {
+            let current = &mut output.pixels[index];
+            for c in 0..3 {
+                current[c] = ((u16::from(current[c]) * u16::from(opacity)
+                    + u16::from(original[c]) * u16::from(255 - opacity)
+                    + 127)
+                    / 255) as u8;
+            }
+        }
+    }
+}
+
+pub fn background(s: &Settings, layout: Layout) -> Result<(Canvas, Clip)> {
+    let mut clip = Clip {
+        skip: vec![0; layout.content_height() as usize],
+        edge: Vec::new(),
+    };
     let (width, height) = (layout.width, layout.height);
     let margin = s.margin();
     let mut base = match s.margin_fill.as_str() {
@@ -39,6 +64,16 @@ pub fn background(s: &Settings, layout: Layout) -> Result<Canvas> {
                 let dist = ((radius - dx) as f32 - 0.5).hypot((radius - dy) as f32 - 0.5);
                 let alpha = ((radius as f32 + 0.5 - dist).clamp(0., 1.) * 255.) as u8;
                 for x in [dx, w - 1 - dx] {
+                    let top = s.padding + layout.bar;
+                    if y >= top && y < h - s.padding && dx >= s.padding {
+                        let line = (y - top) as usize;
+                        if alpha == 0 {
+                            clip.skip[line] = (dx + 1 - s.padding) as usize;
+                        } else if alpha < 255 {
+                            let index = ((margin + y) * width + margin + x) as usize;
+                            clip.edge.push((index, base.pixels[index], alpha));
+                        }
+                    }
                     base.blend(m + x as i32, m + y as i32, s.theme.background(), alpha);
                 }
             }
@@ -72,5 +107,5 @@ pub fn background(s: &Settings, layout: Layout) -> Result<Canvas> {
             }
         }
     }
-    Ok(base)
+    Ok((base, clip))
 }

@@ -1,1 +1,110 @@
-VHS Tape manual
+VHS(1)                              VHS                               VHS(1)
+
+NAME
+    vhs - record terminal sessions from Tape scripts
+
+SYNOPSIS
+    vhs [-q] [-o file.gif] [-p] [file.tape | -]
+    vhs new name
+    vhs validate file.tape ...
+    vhs themes [--markdown]
+    vhs record [-s shell] > session.tape
+    vhs publish file.gif
+    vhs serve
+
+DESCRIPTION
+    A tape runs real commands on the local machine. Inspect every tape and
+    included file before running it. With no file, vhs reads standard input.
+    The .tape suffix is optional when recording. Paths are relative to the
+    current working directory. A # outside a string starts a comment.
+
+OPTIONS
+    -o, --output PATH    Replace the tape's video destinations. Repeat this
+                         option or separate paths with commas. The formats
+                         are .gif, .mp4 and .webm.
+    -p, --publish        Upload the resulting GIF to vhs.charm.sh.
+    -q, --quiet          Suppress progress. Errors still go to stderr.
+    -v, --version        Print version information.
+    -h, --help           Show command help.
+
+OUTPUT
+    Output PATH          Save a .gif, .mp4 or .webm recording. Give a
+                         directory ending in / for a sequence of PNG text
+                         and cursor layers. .txt, .ascii and .test save a
+                         screen snapshot after each visible action.
+    Screenshot PATH.png  Save a composed still, including when hidden.
+
+TAPE
+    Several commands may share a line. Enclose literal text in single
+    quotes, double quotes or backticks. Backslashes in text are literal.
+    A time is a decimal number in seconds or with suffix ms, s or m.
+    Spaces before a unit are optional. An @time overrides a key delay.
+
+    Require PROGRAM      Check for an executable on PATH before recording.
+    Source PATH.tape     Insert commands except Output. Do not nest Source.
+    Env KEY "value"      Set a variable for the recorded shell.
+    Type[@time] "text"   Send the characters with a delay after each one.
+    Sleep time           Keep recording while waiting.
+    Wait[+Line|+Screen][@time] [/pattern/]
+                         Match the cursor line or visible screen. The
+                         defaults are Line, 15s and />$/. Escape / as \/.
+    Hide                 Pause capture while executing commands.
+    Show                 Resume capture.
+    Copy "text"          Copy text for use by Paste.
+    Paste                Insert the clipboard contents without a key delay.
+
+KEYS
+    Append [@time] [count] to a key. The repeat count defaults to 1.
+    Enter  Space  Tab  Escape  Backspace  Delete  Insert  Home  End
+    Up  Down  Left  Right  PageUp  PageDown  ScrollUp  ScrollDown
+    ScrollUp and ScrollDown move the viewport by one row per step.
+    Prefix a key with Ctrl+, Alt+ or Shift+. Examples include Ctrl+C,
+    Ctrl+Alt+Left, Ctrl+Shift+P, Shift+Tab and Alt+.
+
+SETTINGS
+    Place Set, Require and Output before the first action. TypingSpeed
+    can also change during recording. Defaults are given below.
+
+    Set Shell bash                Use cmd on Windows. Other supported shells
+                                  include zsh, fish, pwsh, powershell, nu,
+                                  osh, xonsh, sh, ksh and dash.
+    Set Width 1200                Outer canvas width in pixels.
+    Set Height 600                Outer canvas height in pixels.
+    Set Columns N                 Set character columns instead of Width.
+    Set Rows N                    Set character rows instead of Height.
+    Set FontFamily "family"       Comma-separated list in priority order.
+    Set FontSize 22               Size in pixels.
+    Set LetterSpacing 1           Extra pixels per column.
+    Set LineHeight 1.0            Row height multiplier.
+    Set Theme "name"              Choose a built-in theme or use JSON with
+                                  foreground, background, cursor, cursorAccent
+                                  and ANSI color names such as brightGreen.
+    Set Padding 60                Interior padding in pixels.
+    Set Margin 0                  Exterior margin in pixels.
+    Set MarginFill "#171717"      A quoted #RRGGBB color or an image path.
+    Set WindowBar ""              Colorful, Rings, ColorfulRight, RingsRight.
+    Set WindowBarSize 30          Title bar height in pixels.
+    Set BorderRadius 0            Rounded corner radius in pixels.
+    Set CursorBlink true          Use false to stop the cursor blinking.
+    Set Framerate 50              Screen samples per second.
+    Set PlaybackSpeed 1.0         Playback rate. 2 doubles the speed.
+    Set LoopOffset 0%             Rotate the sequence by a percentage.
+    Set TypingSpeed 50ms          Default key delay.
+    Set WaitTimeout 15s           Default timeout for Wait.
+    Set WaitPattern />$/          Default regular expression.
+
+EXAMPLE
+    Output demo.gif
+    Set FontSize 28
+    Type "echo 'Hello, VHS!'" Sleep 200ms Enter
+    Wait
+    Screenshot result.png
+    Sleep 1s
+
+ENVIRONMENT
+    VHS_PUBLISH=true enables publishing for local recordings.
+    VHS_HOST, VHS_PORT, VHS_KEY_PATH, VHS_AUTHORIZED_KEYS_PATH, VHS_UID
+    and VHS_GID configure the SSH server. The default is localhost:1976.
+    Treat server access as shell access. Use an isolated account and
+    configure authorized keys. Interactive recording captures all input,
+    including passwords that the shell does not echo.
