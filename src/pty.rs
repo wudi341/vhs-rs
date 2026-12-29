@@ -157,11 +157,12 @@ impl Drop for Session {
 }
 
 fn pty_size(layout: Layout) -> PtySize {
+    // VHS passes only rows and columns to the kernel. Pixel geometry is
+    // reported separately through CSI 14 t and CSI 16 t by the emulator.
     PtySize {
         rows: layout.rows,
         cols: layout.cols,
-        pixel_width: (layout.cell.w as u16).saturating_mul(layout.cols),
-        pixel_height: (layout.cell.h as u16).saturating_mul(layout.rows),
+        ..PtySize::default()
     }
 }
 

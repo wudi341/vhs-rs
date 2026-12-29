@@ -12,9 +12,25 @@ use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config, Osc52, Term, TermMode};
-use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor};
+use alacritty_terminal::vte::ansi::{self, CursorShape, CursorStyle, Timeout};
 
 use crate::{layout::Layout, theme::Theme};
+
+// CVT remembers DEC mode 2026 for mode reports, but continues to process
+// the bytes between begin/end markers. In particular, a cursor query or
+// Wait in the middle of a redraw must see the current grid.
+#[derive(Default)]
+struct ImmediateUpdates;
+
+impl Timeout for ImmediateUpdates {
+    fn set_timeout(&mut self, _: std::time::Duration) {}
+    fn clear_timeout(&mut self) {}
+    fn pending_timeout(&self) -> bool {
+        false
+    }
+}
+
+type Processor = ansi::Processor<ImmediateUpdates>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cursor {
@@ -103,27 +119,17 @@ impl Terminal {
     }
 
     pub fn feed(&mut self, bytes: &[u8]) -> String {
-        let mut reply = String::new();
-        if !bytes.is_empty() {
-            reply = self.extensions.feed(
-                bytes,
-                &mut self.parser,
-                &mut self.term,
-                &self.theme,
-                self.layout,
-            );
-            self.changed = true;
+        if bytes.is_empty() {
+            return String::new();
         }
-        if self
-            .parser
-            .sync_timeout()
-            .sync_timeout()
-            .is_some_and(|t| Instant::now() >= t)
-        {
-            self.parser.stop_sync(&mut self.term);
-            self.changed = true;
-        }
-        reply
+        self.changed = true;
+        self.extensions.feed(
+            bytes,
+            &mut self.parser,
+            &mut self.term,
+            &self.theme,
+            self.layout,
+        )
     }
 
     pub fn input(&mut self) {
@@ -311,6 +317,19 @@ mod tests {
             .unwrap();
         assert!(blink.cursor.is_none());
         assert!(Arc::ptr_eq(&frame.rows[0], &blink.rows[0]));
+    }
+
+    #[test]
+    fn cursor_queries_and_text_observe_in_progress_synchronized_updates() {
+        let mut t = term();
+        assert_eq!(t.feed(b"\x1b[?2026h\x1b[?2026$p"), "\x1b[?2026;1$y");
+        assert_eq!(t.feed(b"abc\x1b[6n"), "\x1b[1;4R");
+        assert_eq!(t.screen(), "abc\n\n");
+        // A combined reset must not leave later output buffered.
+        let bytes = "\x1b[?2026h\x1b[2;3H👩‍💻\x1b[6n\x1b[?2026;25l\x1b[?2026$p!";
+        let replies: String = bytes.as_bytes().chunks(2).map(|b| t.feed(b)).collect();
+        assert_eq!(replies, "\x1b[2;5R\x1b[?2026;2$y");
+        assert_eq!(t.current_line(), "  👩‍💻!");
     }
 
     #[test]

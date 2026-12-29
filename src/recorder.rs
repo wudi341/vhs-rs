@@ -18,6 +18,16 @@ use crate::timeline::Timeline;
 
 const POLL: Duration = Duration::from_millis(25);
 const READY_QUIET: Duration = Duration::from_millis(100);
+const WAIT_TICK: Duration = Duration::from_millis(10);
+
+/// Skip missed ticks without moving the origin of a periodic timer.
+fn tick_after(next: Instant, interval: Duration, now: Instant) -> Instant {
+    if now < next {
+        return next;
+    }
+    let phase = (now - next).as_nanos() % interval.as_nanos();
+    now + (interval - Duration::from_nanos(phase as u64))
+}
 
 /// The PTY sampler starts at the first visible command. A late wake-up
 /// captures the screen once. The contents of missed samples are unknown.
@@ -42,11 +52,7 @@ impl SampleClock {
         let Some(next) = self.next else {
             return now + self.interval;
         };
-        if now < next {
-            return next;
-        }
-        let phase = (now - next).as_nanos() % self.interval.as_nanos();
-        now + (self.interval - Duration::from_nanos(phase as u64))
+        tick_after(next, self.interval, now)
     }
 
     fn resume(&mut self, now: Instant) {
@@ -112,7 +118,7 @@ pub fn record(plan: &Plan, layout: Layout, quiet: bool) -> Result<Timeline> {
     ) {
         r.clock.resume(Instant::now());
     }
-    for command in &plan.actions {
+    let executed = plan.actions.iter().try_for_each(|command| -> Result<()> {
         plan.check()?;
         if !quiet {
             println!("{command}");
@@ -124,13 +130,17 @@ pub fn record(plan: &Plan, layout: Layout, quiet: bool) -> Result<Timeline> {
         {
             writeln!(file, "{}\n{}", r.term.screen(), "─".repeat(80))?;
         }
-    }
+        Ok(())
+    });
     // Give immediately submitted commands a chance to finish, without adding
     // a delay to the final recording or revealing hidden cleanup actions.
     r.visible = false;
-    if r.session.as_ref().is_some_and(|s| !s.eof) {
+    if executed.is_ok() && r.session.as_ref().is_some_and(|s| !s.eof) {
         r.delay(Duration::from_millis(100))?;
     }
+    // The reference writes each completed visible action, even if a later
+    // Wait times out. Commit those snapshots without saving a partial movie.
+    plan.check()?;
     if let Some((path, mut file)) = transcript
         && file.stream_position()? != 0
     {
@@ -139,6 +149,7 @@ pub fn record(plan: &Plan, layout: Layout, quiet: bool) -> Result<Timeline> {
         io::copy(&mut file, &mut output.file()?)?;
         output.commit()?;
     }
+    executed?;
     // VHS reports a missing sample even for text-only tapes, after writing
     // the visible command snapshots. Do not invent a final video frame.
     ensure!(r.clock.sampled, "no frames");
@@ -218,27 +229,11 @@ impl Recorder<'_> {
         Ok(())
     }
 
-    fn advance(&mut self, deadline: Instant, condition: Option<(bool, &Regex)>) -> Result<()> {
+    fn advance(&mut self, deadline: Instant) -> Result<()> {
         loop {
             self.plan.check()?;
             let now = Instant::now();
             self.sample(now)?;
-            if let Some((screen, pattern)) = condition {
-                let value = if screen {
-                    self.term.screen()
-                } else {
-                    self.term.current_line()
-                };
-                if pattern.is_match(&value) {
-                    return Ok(());
-                }
-                if now >= deadline || self.eof() {
-                    bail!(
-                        "timeout waiting for {} to match /{pattern}/; last value was: {value}",
-                        if screen { "Screen" } else { "Line" }
-                    );
-                }
-            }
             if now >= deadline {
                 return Ok(());
             }
@@ -247,12 +242,43 @@ impl Recorder<'_> {
             } else {
                 deadline
             };
-            self.pump(until.saturating_duration_since(now).min(POLL))?;
+            // A large repaint can spend part of this interval taking a
+            // snapshot or writing to the spool. Don't wait for that time twice.
+            self.pump(until.saturating_duration_since(Instant::now()).min(POLL))?;
+        }
+    }
+
+    fn wait(&mut self, screen: bool, pattern: &Regex, timeout: Duration) -> Result<()> {
+        // VHS checks once immediately, then on a 10 ms ticker. Read
+        // boundaries are arbitrary and may split a redraw into many parts.
+        let mut tick = Instant::now();
+        let deadline = tick + timeout;
+        loop {
+            let value = if screen {
+                self.term.screen()
+            } else {
+                self.term.current_line()
+            };
+            if pattern.is_match(&value) {
+                return Ok(());
+            }
+            tick = tick_after(tick, WAIT_TICK, Instant::now());
+            self.advance(tick.min(deadline))?;
+            if Instant::now() >= deadline {
+                bail!(
+                    "timeout waiting for {} to match /{pattern}/; last value was: {value}",
+                    if screen { "Screen" } else { "Line" }
+                );
+            }
         }
     }
 
     fn delay(&mut self, d: Duration) -> Result<()> {
-        self.advance(Instant::now() + d, None)
+        // Drain queued PTY bytes during bursts without sleeping per key.
+        if d.is_zero() && self.session.as_ref().is_some_and(|s| !s.eof) {
+            self.pump(Duration::ZERO)?;
+        }
+        self.advance(Instant::now() + d)
     }
 
     fn send(&mut self, key: Key, modifiers: Modifiers) -> Result<()> {
@@ -280,11 +306,10 @@ impl Recorder<'_> {
                     self.pump(Duration::ZERO)?;
                 }
             }
-            self.send_text(&bytes)?;
-            if mods.alt || mods.shift {
-                return Ok(());
+            if !bytes.is_empty() {
+                self.send_text(&bytes)?;
             }
-            return self.delay(Duration::from_millis(3));
+            return self.delay(Duration::ZERO);
         }
         for c in text.chars() {
             self.send(Key::typed(c), mods)?;
@@ -295,7 +320,7 @@ impl Recorder<'_> {
 
     fn screenshot(&mut self, path: &Path) -> Result<()> {
         let when = self.clock.next_tick(Instant::now());
-        self.advance(when, None)?;
+        self.advance(when)?;
         let snapshot = self.snapshot(when)?;
         self.timeline.shots.push((path.to_owned(), snapshot));
         Ok(())
@@ -322,11 +347,6 @@ impl Recorder<'_> {
                     self.send(*key, *mods)?;
                     self.delay(delay)?;
                 }
-                // Plain Alt/Shift send input immediately. Waiting for a PTY
-                // repaint here changes the snapshots in fixtures/all.tape.
-                if delay.is_zero() && (mods.ctrl || (!mods.alt && !mods.shift)) {
-                    self.delay(Duration::from_millis(3))?;
-                }
             }
             Op::Scroll(delta, speed, count) => {
                 for _ in 0..*count {
@@ -340,9 +360,9 @@ impl Recorder<'_> {
                 timeout,
                 pattern,
             } => {
-                let deadline = Instant::now() + timeout.unwrap_or(plan.settings.wait_timeout);
+                let timeout = timeout.unwrap_or(plan.settings.wait_timeout);
                 let pattern = pattern.as_ref().unwrap_or(&plan.settings.wait_pattern);
-                self.advance(deadline, Some((*screen, pattern)))?;
+                self.wait(*screen, pattern, timeout)?;
             }
             Op::Visible(visible) => {
                 if *visible && !self.visible {
@@ -378,6 +398,17 @@ impl Recorder<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wait_checks_stay_on_the_ticker_after_pty_activity_or_a_late_wakeup() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let tick = tick_after(start, WAIT_TICK, start);
+        assert_eq!(tick, at(10));
+        assert_eq!(tick_after(tick, WAIT_TICK, at(4)), at(10));
+        assert_eq!(tick_after(tick, WAIT_TICK, at(10)), at(20));
+        assert_eq!(tick_after(tick, WAIT_TICK, at(37)), at(40));
+    }
 
     #[test]
     fn sampling_skips_missed_frames_after_a_stall() {

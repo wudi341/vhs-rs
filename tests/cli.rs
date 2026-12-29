@@ -209,6 +209,27 @@ fn a_tape_without_a_visible_sample_reports_no_frames() {
 }
 
 #[test]
+fn zero_delay_input_does_not_create_frames_by_sleeping_after_each_command() {
+    let dir = tempfile::tempdir().unwrap();
+    // Each of the three command forms used to add 3 ms. An empty PTY keeps
+    // shell scheduling and echo speed out of this timing regression.
+    let mut tape =
+        String::from("Output trace.txt Set Shell fish Set Framerate 1 Set TypingSpeed 0ms\n");
+    tape.push_str(&"Type x Left Ctrl+L\n".repeat(160));
+    fs::write(dir.path().join("burst.tape"), tape).unwrap();
+    let result = vhs(&dir)
+        .env("PATH", dir.path())
+        .args(["-q", "burst.tape"])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let message = String::from_utf8_lossy(&result.stderr);
+    assert!(message.contains("no frames"), "{message}");
+    let text = fs::read_to_string(dir.path().join("trace.txt")).unwrap();
+    assert_eq!(text.matches(&"─".repeat(80)).count(), 480);
+}
+
+#[test]
 fn hiding_skips_ticks_without_restarting_the_recording_clock() {
     let dir = tempfile::tempdir().unwrap();
     // At 2 Hz the first sample is at 500 ms. 600..800 ms is hidden.
@@ -467,6 +488,49 @@ Type "exit" Enter Sleep 250ms Type "typed after exit" Sleep 80ms
     let text = fs::read_to_string(dir.path().join("trace.txt")).unwrap();
     assert!(text.contains("custom$ stty size\n9 56\n"));
     assert!(!text.contains("typed after exit"));
+}
+
+#[cfg(unix)]
+#[test]
+fn child_gets_grid_dimensions_without_a_synthetic_pty_pixel_size() {
+    if ["python3", "bash"].iter().any(|p| which::which(p).is_err()) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("size.py"),
+        r#"import fcntl, struct, termios
+size = fcntl.ioctl(0, termios.TIOCGWINSZ, bytes(8))
+print("WINSIZE", *struct.unpack("HHHH", size))"#,
+    )
+    .unwrap();
+    let script = r#"Output trace.txt Set Shell bash Set Columns 54 Set Rows 8
+        Type@0ms "python3 -I size.py" Enter Wait+Screen@3s /(?m)^WINSIZE / Sleep 80ms"#;
+    success(&stdin(&dir, &["-q"], script));
+    let text = fs::read_to_string(dir.path().join("trace.txt")).unwrap();
+    assert!(text.contains("\nWINSIZE 8 54 0 0\n"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn wait_after_exit_respects_timeout_and_keeps_only_completed_snapshots() {
+    if which::which("bash").is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let script = r#"Output trace.txt Output demo.gif Set Shell bash Set TypingSpeed 0ms
+        Hide Type "exec echo FINISHED" Enter Wait+Screen@3s /(?m)^FINISHED$/
+        Show Sleep 100ms Wait+Line@450ms /impossible/ Type "unreachable""#;
+    let start = std::time::Instant::now();
+    let output = stdin(&dir, &["-q"], script);
+    assert!(!output.status.success());
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(message.contains("timeout waiting for Line"), "{message}");
+    assert!(start.elapsed() >= std::time::Duration::from_millis(550));
+    let text = fs::read_to_string(dir.path().join("trace.txt")).unwrap();
+    assert_eq!(text.matches(&"─".repeat(80)).count(), 2);
+    assert!(text.contains("\nFINISHED\n") && !text.contains("unreachable"));
+    assert!(!dir.path().join("demo.gif").exists());
 }
 
 #[cfg(unix)]

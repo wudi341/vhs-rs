@@ -8,10 +8,11 @@ use alacritty_terminal::index::Column;
 use alacritty_terminal::term::{Term, TermMode, cell::Flags};
 use alacritty_terminal::vte::{
     Params, Parser, Perform,
-    ansi::{CursorShape, Handler, Processor},
+    ansi::{CursorShape, Handler},
 };
 use swash::text::Codepoint;
 
+use super::Processor;
 use super::palette::Palette;
 use crate::{layout::Layout, theme::Theme};
 
@@ -189,11 +190,17 @@ impl Extensions {
                     .iter()
                     .position(|b| !b.is_ascii())
                     .unwrap_or(input.len());
-                let len = self
-                    .parser
-                    .advance_until_terminated(&mut self.listener, &input[..stop]);
-                self.dispatch(&input[..len], processor, term, theme, layout, &mut replies);
-                input = &input[len..];
+                // Split at control sequences without rescanning the remaining
+                // ASCII run for every cursor movement in a TUI redraw.
+                let (mut ascii, rest) = input.split_at(stop);
+                while !ascii.is_empty() {
+                    let len = self
+                        .parser
+                        .advance_until_terminated(&mut self.listener, ascii);
+                    self.dispatch(&ascii[..len], processor, term, theme, layout, &mut replies);
+                    ascii = &ascii[len..];
+                }
+                input = rest;
                 continue;
             }
             let width = match input[0] {
@@ -217,7 +224,7 @@ impl Extensions {
                 .listener
                 .printed
                 .take()
-                .is_some_and(|c| processor.sync_bytes_count() == 0 && extend_emoji(term, c));
+                .is_some_and(|c| extend_emoji(term, c));
             if !merged {
                 // A raw C1 ST (0x9c) can also complete a DCS response.
                 self.dispatch(bytes, processor, term, theme, layout, &mut replies);
