@@ -469,6 +469,62 @@ mod tests {
     }
 
     #[test]
+    fn tiny_grids_and_extreme_edits_survive_fragmentation() {
+        // Repeat a deterministic mix of edits and reports at the smallest
+        // supported dimensions. Large parameters must stay within the grid.
+        let ops = [
+            "a",
+            "中",
+            "👩‍🔧",
+            "\u{301}",
+            "\r",
+            "\n",
+            "\t",
+            "\x1b[65535X",
+            "\x1b[65535;65535H",
+            "\x1b[65535P",
+            "\x1b[65535@",
+            "\x1b[65535M",
+            "\x1b[65535T",
+            "\x1b[65535S",
+            "\x1b[65535L",
+            "\x1b[?69h",
+            "\x1b[2;9s",
+            "\x1b[1;2r",
+            "\x1b[;H",
+            "\x1b[?6h",
+            "\x1b[?6l",
+            "\x1b[?7l",
+            "\x1b[?7h",
+            "\x1b[?1049h",
+            "\x1b[?1049l",
+            "\x1b[6n",
+            "\x1b7",
+            "\x1b8",
+            "\x1bc",
+        ];
+        let mut state = 7_u32;
+        let mut next = || {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            ops[(state >> 8) as usize % ops.len()]
+        };
+        for (rows, cols) in [(1, 2), (2, 3), (4, 9)] {
+            let (mut whole, mut split) = (grid(rows, cols), grid(rows, cols));
+            for _ in 0..100 {
+                let body: String = (0..32).map(|_| next()).collect();
+                let replies = whole.feed(body.as_bytes());
+                let fragmented: String = body.as_bytes().chunks(1).map(|b| split.feed(b)).collect();
+                assert_eq!(replies, fragmented, "{body:?}");
+                assert_eq!(whole.screen(), split.screen(), "{body:?}");
+                let point = whole.term.grid().cursor.point;
+                assert!((0..rows as i32).contains(&point.line.0));
+                assert!(point.column.0 < cols as usize);
+                assert_eq!(point, split.term.grid().cursor.point);
+            }
+        }
+    }
+
+    #[test]
     fn scrolling_margins_are_local_to_each_screen() {
         let mut t = term();
         t.feed(b"a\r\nb\r\nc\x1b[2;3r\x1b[?1049hA\r\nB\r\nC\x1b[S");
