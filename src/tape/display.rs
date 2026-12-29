@@ -50,7 +50,7 @@ impl fmt::Display for Command {
                 let raw = raw.trim();
                 match value {
                     Setting::TypingSpeed(_) | Setting::WaitTimeout(_) => f.write_str(&time(raw)),
-                    Setting::WaitPattern(p) => f.write_str(p.as_str()),
+                    Setting::WaitPattern(p) => write!(f, "{p}"),
                     Setting::LoopOffset(_) => {
                         let value = raw
                             .trim_end_matches('%')

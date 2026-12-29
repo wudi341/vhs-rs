@@ -2140,6 +2140,7 @@ dependencies = [
  "postcard",
  "rand",
  "regex",
+ "regex-syntax",
  "russh",
  "serde_json",
  "strsim",

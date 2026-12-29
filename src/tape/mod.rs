@@ -2,6 +2,9 @@
 //! runtime failures point back to the command that failed.
 mod display;
 mod lexer;
+mod pattern;
+
+pub use pattern::Pattern;
 
 use std::fmt;
 use std::fs;
@@ -11,7 +14,6 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use lexer::Lexer;
-use regex::Regex;
 
 use crate::keys::{Key, Modifiers};
 
@@ -51,7 +53,7 @@ pub enum Op {
     Wait {
         screen: bool,
         timeout: Option<Duration>,
-        pattern: Option<Regex>,
+        pattern: Option<Pattern>,
     },
     Visible(bool),
     Screenshot(PathBuf),
@@ -83,7 +85,7 @@ pub enum Setting {
     LoopOffset(f64),
     TypingSpeed(Duration),
     WaitTimeout(Duration),
-    WaitPattern(Regex),
+    WaitPattern(Pattern),
 }
 
 #[derive(Default, Clone, Copy, Debug, Eq, PartialEq)]
@@ -442,11 +444,8 @@ fn speed(l: &mut Lexer<'_>) -> Result<Option<Duration>> {
     l.eat('@').then(|| duration(l)).transpose()
 }
 
-fn pattern(l: &mut Lexer<'_>) -> Result<Regex> {
-    let raw = l.pattern()?;
-    // Go permits escaping the Tape delimiter. Regex itself requires no
-    // escaping for '/'.
-    Regex::new(&raw.replace(r"\/", "/")).context("invalid regular expression")
+fn pattern(l: &mut Lexer<'_>) -> Result<Pattern> {
+    Pattern::new(l.pattern()?).context("invalid regular expression")
 }
 
 fn setting(l: &mut Lexer<'_>) -> Result<Setting> {

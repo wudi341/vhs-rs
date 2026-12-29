@@ -5,14 +5,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use arboard::Clipboard;
-use regex::Regex;
 
 use crate::config::Plan;
 use crate::keys::{Key, Modifiers};
 use crate::layout::Layout;
 use crate::output::file::Staged;
 use crate::pty::Session;
-use crate::tape::{Op, Setting};
+use crate::tape::{Op, Pattern, Setting};
 use crate::terminal::{Snapshot, Terminal};
 use crate::timeline::Timeline;
 
@@ -255,7 +254,7 @@ impl Recorder<'_> {
         }
     }
 
-    fn wait(&mut self, screen: bool, pattern: &Regex, timeout: Duration) -> Result<()> {
+    fn wait(&mut self, screen: bool, pattern: &Pattern, timeout: Duration) -> Result<()> {
         // VHS checks once immediately, then on a 10 ms ticker. Read
         // boundaries are arbitrary and may split a redraw into many parts.
         let mut tick = Instant::now();

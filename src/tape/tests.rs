@@ -125,6 +125,61 @@ fn compact_timing_and_raw_text() {
 }
 
 #[test]
+fn wait_patterns_follow_go_literal_and_word_rules() {
+    for (pattern, text, expected) in [
+        (r"^\d+$", "９", false),
+        (r"^\D+$", "９", true),
+        (r"\w", "四", false),
+        (r"[^\w]", "四", true),
+        (r"[\w\d]", "四", false),
+        (r"[\w\d]", "_", true),
+        (r"^\W+$", "四", true),
+        (r"a\b界", "a界", true),
+        (r"a\B界", "a界", false),
+        (r"\s", "\u{2003}", false),
+        (r"\S", "\u{2003}", true),
+        (r"\p{Han}+", "漢", true),
+        (r"^\Qx.y[0]+\E$", "x.y[0]+", true),
+        (r"^\Qx.y[0]+\E$", "xay00", false),
+        (r"\Q\d\E", r"\d", true),
+        (r"\Qx*y", "x*y", true),
+        (r"\\Q", r"\Q", true),
+        (r"foo\/bar", "foo/bar", true),
+    ] {
+        let p = Pattern::new(pattern).unwrap();
+        assert_eq!(p.is_match(text), expected, "{pattern} {text:?}");
+        assert_eq!(p.to_string(), pattern);
+    }
+    let cmds = parse_str(r"Set WaitPattern /\Q[a]\E/ Wait+Screen /dir\/x/").unwrap();
+    assert_eq!(cmds[0].to_string(), r"Set WaitPattern \Q[a]\E");
+    assert_eq!(cmds[1].to_string(), r"Wait Screen dir\/x");
+}
+
+#[test]
+fn wait_repetition_limits_apply_to_operators_only() {
+    for invalid in [
+        "a++",
+        "a{1,3}+",
+        "a{1001}",
+        "a{1,1001}",
+        "(a{11}|b){100}",
+        r"[\Qa\E]",
+    ] {
+        assert!(Pattern::new(invalid).is_err(), "{invalid}");
+    }
+    for valid in [
+        "a+?",
+        "a{1000,}",
+        "(a{10}){100}",
+        r"\Q{1001}++\E",
+        "[+*?]",
+        r"\++",
+    ] {
+        assert!(Pattern::new(valid).is_ok(), "{valid}");
+    }
+}
+
+#[test]
 fn waits_json_and_modifiers() {
     let input = r##"Set Theme {
         "name":"a} b", "background":"#171717"

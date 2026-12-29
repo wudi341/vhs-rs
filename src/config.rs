@@ -7,9 +7,8 @@ use std::sync::{
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
-use regex::Regex;
 
-use crate::tape::{Bar, Command, Op, Setting};
+use crate::tape::{Bar, Command, Op, Pattern, Setting};
 use crate::theme::Theme;
 
 #[cfg(windows)]
@@ -76,7 +75,7 @@ pub struct Settings {
     pub offset: f64,
     pub typing: Duration,
     pub wait_timeout: Duration,
-    pub wait_pattern: Regex,
+    pub wait_pattern: Pattern,
 }
 
 impl Default for Settings {
@@ -102,7 +101,7 @@ impl Default for Settings {
             offset: 0.0,
             typing: Duration::from_millis(50),
             wait_timeout: Duration::from_secs(15),
-            wait_pattern: Regex::new(">$").unwrap(),
+            wait_pattern: Pattern::new(">$").unwrap(),
         }
     }
 }

@@ -74,6 +74,47 @@ fn upstream_examples_and_themes() {
 
 #[cfg(unix)]
 #[test]
+#[ignore = "set VHS_REFERENCE_BIN to a v2.0.1 executable and install Bash"]
+fn quoted_settings_and_wait_expressions_match_reference_output() {
+    let reference = PathBuf::from(std::env::var_os("VHS_REFERENCE_BIN").unwrap())
+        .canonicalize()
+        .unwrap();
+    let script = r#"Output .txt Set Shell bash
+Set Width "600" Set Height '300' Set TypingSpeed "0.015"
+Set WaitTimeout 4s Set WaitPattern /\QHome a.b[c]\E$/
+Type Home "a.b[c]"
+Wait
+Type "/９四"
+Wait+Line /\]\/\D\p{Han}$/
+Wait+Screen /(?m)Home \w\.\w\[c\]\/\W\W$/
+Sleep 120ms"#;
+    let run = |exe: &Path| {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("quoted.tape"), script).unwrap();
+        let result = Command::new(exe)
+            .current_dir(dir.path())
+            .arg("quoted")
+            .env("NO_COLOR", "1")
+            .env("VHS_PUBLISH", "false")
+            .env("LC_ALL", "C.UTF-8")
+            .env_remove("PROMPT_COMMAND")
+            .env_remove("PS1")
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        let text = fs::read_to_string(dir.path().join(".txt")).unwrap();
+        let end = text
+            .split_terminator(&("─".repeat(80) + "\n"))
+            .last()
+            .unwrap();
+        assert!(end.contains("Home a.b[c]/９四"));
+        (result.stdout, end.to_owned())
+    };
+    assert_eq!(run(&reference), run(Path::new(env!("CARGO_BIN_EXE_vhs"))));
+}
+
+#[cfg(unix)]
+#[test]
 #[ignore = "set VHS_REFERENCE_BIN to a v2.0.1 executable and install FFmpeg"]
 fn compare_grid_text_logs_and_screenshot_size() {
     let reference = PathBuf::from(std::env::var_os("VHS_REFERENCE_BIN").unwrap())
