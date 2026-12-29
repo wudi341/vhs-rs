@@ -8,7 +8,7 @@ Run VHS tapes with a native Rust terminal renderer. The `vhs` CLI records GIFs, 
 
 [录制脚本](examples/showcase.tape) · [兼容性与验证](docs/compatibility.md) · [性能测试](docs/benchmark.md) · [变更记录](CHANGELOG.md) · [许可说明](THIRD_PARTY.md)
 
-兼容性参照 [VHS v2.0.1](https://github.com/charmbracelet/vhs/tree/v2.0.1)。0.1.2 兼容性候选程序在 Linux 上实录全部 109 份示例，106 份产出媒体，3 份错误脚本按预期失败。另对 20 个末屏案例与 6 个时长案例做了多轮配对实验。实时调度、应用的随机输出和字体会影响结果，详见[测试方法和已知差异](docs/compatibility.md)。
+兼容性参照 [VHS v2.0.1](https://github.com/charmbracelet/vhs/tree/v2.0.1)。0.1.2 Linux 完整版实录了[全部 109 份上游示例](docs/recordings-0.1.2.csv)。106 份产出媒体，3 份错误脚本按预期失败。另对 20 个末屏案例与 6 个时长案例做了多轮配对实验。实时调度、应用的随机输出和字体会影响结果，详见[测试方法和已知差异](docs/compatibility.md)。
 
 ## 开始使用
 
