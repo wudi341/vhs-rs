@@ -138,9 +138,9 @@ JQP 的[状态切换](https://github.com/noahgorstein/jqp/blob/v0.9.0/tui/bubble
 
 Windows x64 版和 Go 参考程序在 Wine 10 下都接受 108 份语法有效的脚本，均拒绝 `errors/parser.tape`。`errors/require.tape` 和 `errors/dimensions.tape` 在录制阶段才会失败。两个 Rust 版本和 Go 的 `new` 与 `validate` 各重复三轮，18 次调用都成功。生成的模板有差别。Go 指定 Bash 并检查 `echo`，Rust 的[简版模板](../examples/demo.tape)使用平台默认 Shell。Wine 下的命令行测试没有覆盖原生 Windows 的伪终端录制。
 
-对 `38592bd` 的 Windows x64 交叉构建又检查了全部 109 个脚本的校验结果、模板、主题、手册和补全。优化测试程序在 Wine 10 下通过 68 个单元测试。另直接调用交付的 `vhs.exe`，通过 11 个无需 ConPTY 的 CLI 测试，另 7 个未选入这轮测试。
+对 `4286031` 的 Windows x64 交叉构建又检查了全部 109 个脚本的校验结果、模板、主题、手册和补全。优化测试程序在 Wine 10 下通过 69 个单元测试。另通过 11 个无需 ConPTY 的 CLI 测试，7 个未选入这轮测试。测试时重建的 `vhs.exe` 与交付文件的 SHA-256 均为 `674094b2ad181865d5f74c6d0a36f1f1f473bdc77fe8a06ccf1b9692975abefe`。
 
-为单独检查绘制和编码，故意选择一个未安装的已知 Shell。空终端的 440 × 260 截图和动作文本与 Linux 版完全相同。Linux 采到 8 对 PNG，生成 18 帧 GIF。Windows 采到 7 对，生成 16 帧。分层内容和 GIF 解码后的不同画面逐一相同，每帧时长均为 40 毫秒。这项测试没有向 Shell 发送输入。
+为单独检查绘制和编码，故意选择一个未安装的已知 Shell。空终端的 440 × 260 截图和动作文本与 Linux 版完全相同。Linux 采到 7 对 PNG，生成 16 帧 GIF。Windows 采到 8 对，生成 18 帧。分层内容和 GIF 解码后的不同画面逐一相同，每帧时长均为 40 毫秒。这项测试没有向 Shell 发送输入。
 
 Wine 10 的真实 `cmd` 录制未通过。独立控制台程序和 Rust 版都遇到 Wine 不识别 `--inheritcursor` 的问题。原版 Go 在调整控制台尺寸时失败，独立程序在两组创建参数下调用 `ResizePseudoConsole` 都得到 `0x80004001`。在单独目录测试微软的 [ConPTY 运行库](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261218001)也未能在 Wine 建立控制台。未把该组件打入发行包。请在原生系统上验证 ConPTY 交互和中断行为。
 
