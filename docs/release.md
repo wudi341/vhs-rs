@@ -22,6 +22,12 @@ actionlint
 
 最后三项分别使用 cargo-audit、Gitleaks 和 actionlint，仅供开发检查。还要运行[兼容性对照](compatibility.md#复现自动测试)，用[同机基准](benchmark.md)核对候选程序，并人工检查文档、截图、录屏和样例中可能出现的敏感信息。上游脚本可能联网或上传文件，在隔离环境中检查命令和替身程序后再实录。
 
+Unix 稳定性测试需要 Bash 和 Python 3，同时启动两个终端，每秒各重绘 12 次，检查会话隔离、末屏标记与每一个 GIF 帧的间隔。默认持续 120 秒，另加渲染和解码时间。长测前请为两份帧缓存及成片留足临时磁盘空间。例如可用下列命令运行一小时。
+
+```sh
+VHS_STABILITY_SECONDS=3600 cargo test --release --locked --test stability -- --ignored --nocapture
+```
+
 ## 编译分发程序
 
 本版在 Linux x86-64 上构建。Rust 使用 Stable、Edition 2024 和仓库内的锁文件。Linux 包使用 musl，Windows 包使用 [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw)。本次 Linux C 编译使用 Zig 0.15.2 的 `x86_64-linux-musl` 目标，Windows 交叉工具链为 LLVM-MinGW 20261215。根据本机安装位置设置工具路径。

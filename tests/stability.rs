@@ -56,17 +56,21 @@ fn concurrent_encoders_leave_one_complete_file() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "two minutes of continuous PTY redraws, requires Bash and python3"]
+#[ignore = "continuous PTY redraws, requires Bash and python3"]
 fn sustained_redraws_keep_sessions_separate_and_decode_after_spilling() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
+    let seconds = std::env::var("VHS_STABILITY_SECONDS")
+        .map_or(120, |s| s.parse::<u32>().expect("expected whole seconds"));
+    assert!(seconds > 0);
+    let timeout = u64::from(seconds) + 30;
     // Every row changes. At 12 Hz these screens outgrow the grid cache.
     fs::write(
         dir.join("redraw.py"),
-        r#"import os, time
+        r#"import os, sys, time
 tag = os.environ['VHS_SESSION']
 start = time.monotonic()
-for i in range(1440):
+for i in range(12 * int(sys.argv[1])):
     rows = ['%s %04d %02d %s' % (tag, i, y, chr(65 + i % 26) * 44) for y in range(14)]
     print('\x1b[H' + '\n'.join(rows), end='', flush=True)
     time.sleep(max(0, start + (i + 1) / 12 - time.monotonic()))
@@ -82,8 +86,8 @@ print('\x1b[2J\x1b[HFINISHED-' + tag, flush=True)"#,
                 Set FontFamily "DejaVu Sans Mono" Set FontSize 14 Set Framerate 12
                 Set TypingSpeed 0ms Set CursorBlink false
                 Require python3 Env VHS_SESSION "{tag}"
-                Type "exec python3 -I redraw.py" Enter
-                Wait+Screen@150s /(?m)^FINISHED-{tag}$/
+                Type "exec python3 -I redraw.py {seconds}" Enter
+                Wait+Screen@{timeout}s /(?m)^FINISHED-{tag}$/
                 Sleep 300ms"#
             );
             fs::write(dir.join(&tape), script).unwrap();
@@ -96,7 +100,12 @@ print('\x1b[2J\x1b[HFINISHED-' + tag, flush=True)"#,
         assert!(!trace.contains(other));
         let (width, frames) = check_gif(&dir.join(format!("{tag}.gif")));
         assert_eq!(width, 640);
-        assert!(frames > 2500, "lost too many samples ({frames} frames)");
+        // At 25 FPS allow the same fraction of missed samples as in a
+        // two-minute run (more than 2,500 frames out of about 3,000).
+        assert!(
+            frames as u64 > u64::from(seconds) * 2500 / 120,
+            "lost too many samples ({frames} frames in {seconds}s)"
+        );
         eprintln!("{tag}: decoded {frames} frames");
     }
 }
