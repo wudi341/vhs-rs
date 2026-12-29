@@ -581,6 +581,42 @@ fn zero_delay_typing_preserves_individual_key_writes() {
 #[test]
 #[ignore = "set VHS_REFERENCE_BIN to v2.0.1 and install Bash, stty and FFmpeg"]
 fn repeated_scrolling_tui_uses_the_recorded_samples_for_playback() {
+    // Decode one pixel in the middle of the colored strip on row 7.
+    // FFmpeg composites the GIF's partial frames, including transparent ones.
+    fn markers(dir: &Path, source: &str) -> Vec<[u8; 3]> {
+        let output = Command::new("ffmpeg")
+            .current_dir(dir)
+            .args([
+                "-v",
+                "error",
+                "-xerror",
+                "-threads",
+                "1",
+                "-filter_threads",
+                "1",
+            ])
+            .args(["-i", source, "-vf", "format=rgb24,crop=1:1:iw/4:ih*25/32"])
+            .args([
+                "-fps_mode",
+                "passthrough",
+                "-threads",
+                "1",
+                "-f",
+                "rawvideo",
+                "-",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{source}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let (pixels, tail) = output.stdout.as_chunks::<3>();
+        assert!(tail.is_empty());
+        pixels.to_vec()
+    }
+
     let reference = PathBuf::from(std::env::var_os("VHS_REFERENCE_BIN").unwrap())
         .canonicalize()
         .unwrap();
@@ -592,6 +628,9 @@ for ((i=1; i<=20; i++)); do
   IFS= read -rn3 key
   [[ "$key" == $'\033[B' ]] || exit 1
   printf '\033[S\033[6;1Hrow\t%02d' "$i"
+  # Encode the row number in base 3 with widely separated RGB levels.
+  printf '\033[7;1H\033[48;2;%d;%d;%dm%30s\033[m' \
+    "$((i % 3 * 100 + 35))" "$((i / 3 % 3 * 100 + 35))" "$((i / 9 * 100 + 35))" ''
 done
 printf '\033[8;1HDONE'
 IFS= read -rn1
@@ -602,6 +641,7 @@ IFS= read -rn1
         let tape = format!(
             r#"Output screen.txt Output frames/ Output scroll.gif
 Set Shell bash Set Width 480 Set Padding 4 Set FontSize 14
+Set FontFamily "DejaVu Sans Mono"
 Set Framerate {hz} Set Rows 8
 Hide Type@0ms "exec bash scroll.sh" Enter
 Wait+Screen@5s /(?m)^READY$/
@@ -635,6 +675,17 @@ Sleep 120ms"#
             frames += 1;
         }
         assert_eq!(frames, 1 + (samples - 1) * 25 / hz);
+        let raw = markers(dir.path(), "frames/frame-text-%05d.png");
+        let shown = markers(dir.path(), "scroll.gif");
+        assert_eq!((raw.len(), shown.len()), (samples, frames));
+        assert!(raw.windows(2).any(|p| p[0] != p[1]), "missing row markers");
+        for (i, pixel) in shown.into_iter().enumerate() {
+            let expected = raw[i * hz / 25];
+            assert!(
+                pixel.iter().zip(expected).all(|(&a, b)| a.abs_diff(b) < 35),
+                "{exe:?} {hz} Hz, frame {i}: {pixel:?} expected {expected:?}"
+            );
+        }
         let log = fs::read_to_string(dir.path().join("screen.txt")).unwrap();
         let sep = "─".repeat(80) + "\n";
         let last = log.trim_end_matches(&sep).rsplit(&sep).next().unwrap();
@@ -647,6 +698,8 @@ Sleep 120ms"#
     for (hz, first, second) in [
         (50, &*reference, native),
         (25, native, &*reference),
+        (10, &*reference, native),
+        (60, native, &*reference),
         (50, &*reference, native),
     ] {
         capture(first, hz);
