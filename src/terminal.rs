@@ -276,10 +276,15 @@ mod tests {
     use super::*;
     use crate::{config::Settings, layout::CellSize};
     use std::time::Duration;
+
     fn term() -> Terminal {
+        grid(3, 10)
+    }
+
+    fn grid(rows: u32, columns: u32) -> Terminal {
         let s = Settings {
-            rows: Some(3),
-            columns: Some(10),
+            rows: Some(rows),
+            columns: Some(columns),
             ..Settings::default()
         };
         let l = Layout::new(
@@ -296,6 +301,70 @@ mod tests {
         )
         .unwrap();
         Terminal::new(l, s.theme, true)
+    }
+
+    /// Compare screen contents and cursor reports at the original byte offsets.
+    /// No input is ever sent to a shell. Chunk boundaries simulate PTY reads.
+    fn check_replay(name: &str, input: &[u8], proof: &serde_json::Value) -> anyhow::Result<()> {
+        let rows = proof["rows"].as_u64().unwrap().try_into()?;
+        let cols = proof["columns"].as_u64().unwrap().try_into()?;
+        let steps = proof["steps"].as_array().unwrap();
+        assert!(!steps.is_empty(), "{name}");
+        for size in [1, 7, 4096] {
+            let mut t = grid(rows, cols);
+            t.feed(b"\x1bc");
+            let mut start = 0;
+            for step in steps {
+                let end: usize = step["n"].as_u64().unwrap().try_into()?;
+                assert!(end > start && end <= input.len(), "{name} at byte {end}");
+                for chunk in input[start..end].chunks(size) {
+                    t.feed(chunk);
+                }
+                // Text output terminates the last row, screen() only
+                // separates rows. Keep every empty row in the comparison.
+                let expected = step["screen"].as_str().unwrap().strip_suffix('\n').unwrap();
+                assert_eq!(t.screen(), expected, "{name}, byte {end}, chunk {size}");
+                let pos = t.term.grid().cursor.point;
+                let row = step["row"].as_u64().unwrap();
+                let col = step["col"].as_u64().unwrap();
+                assert_eq!(
+                    (pos.line.0 as u64 + 1, pos.column.0 as u64 + 1),
+                    (row, col),
+                    "{name}, byte {end}, chunk {size}"
+                );
+                start = end;
+            }
+            assert_eq!(start, input.len(), "{name}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bubble_tea_realtime_repaints_match_recorded_screens() -> anyhow::Result<()> {
+        let proof: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/realtime.json"))?;
+        let bytes = proof["terminal"].as_str().unwrap().as_bytes();
+        check_replay("bubbletea/realtime", bytes, &proof)
+    }
+
+    /// Replay the same application bytes regardless of the local CPU load.
+    /// The reference screens and cursor positions come from VHS v2.0.1.
+    #[test]
+    #[ignore = "set VHS_REPLAY_ROOT to the verification bundle's probes/streams directory"]
+    fn captured_tui_redraws_are_independent_of_read_sizes() -> anyhow::Result<()> {
+        use std::{env, fs, path::PathBuf};
+
+        let root = PathBuf::from(env::var_os("VHS_REPLAY_ROOT").expect("set VHS_REPLAY_ROOT"));
+        let cases: Vec<String> = serde_json::from_slice(&fs::read(root.join("index.json"))?)?;
+        assert!(!cases.is_empty());
+        for name in cases {
+            let path = root.join(&name);
+            let input = fs::read(path.join("terminal.bin"))?;
+            let proof: serde_json::Value =
+                serde_json::from_slice(&fs::read(path.join("proof.json"))?)?;
+            check_replay(&name, &input, &proof)?;
+        }
+        Ok(())
     }
 
     #[test]

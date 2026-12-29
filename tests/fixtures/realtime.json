@@ -1,0 +1,129 @@
+{
+  "script": "bubbletea/realtime",
+  "rows": 18,
+  "columns": 75,
+  "sha256": "84c0e11990823a8a40a9434e9f6bb6fe8dd6b935fd16f37847b2f7aadd7a4767",
+  "terminal": "\u001b[?2004h\u001b[38;2;90;86;224m> \u001b[0m\r\u001b[K\r\u001b[38;2;90;86;224m> \u001b[0mgo build -o realtime .\r\n\u001b[?2004l\rclear\r\n./realtime\r\n\u001b[?2004h\u001b[38;2;90;86;224m> \u001b[0mclear\r\n\u001b[?2004l\r\u001b[H\u001b[2J\u001b[3J\u001b[?2004h\u001b[38;2;90;86;224m> \u001b[0m./realtime\r\n\u001b[?2004l\r\u001b]11;?\u001b\\\u001b[6n\u001b[?25l\u001b[?2004h\r\u001b[K\r\n / Events received: 0\u001b[K\r\n\u001b[K\r\n Press any key to exit\u001b[K\r\n\u001b[K\u001b[75D\u001b[4A\n - Events received: 0\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n \\ Events received: 0\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n | Events received: 0\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n / Events received: 0\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n - Events received: 0\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n - Events received: 1\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n \\ Events received: 1\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n | Events received: 1\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n / Events received: 1\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n / Events received: 2\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n - Events received: 2\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n \\ Events received: 2\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n | Events received: 2\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n / Events received: 2\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n - Events received: 2\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n - Events received: 3\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n \\ Events received: 3\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n | Events received: 3\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n / Events received: 3\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n / Events received: 4\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n - Events received: 4\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n \\ Events received: 5\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n | Events received: 5\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n / Events received: 5\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n - Events received: 5\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n \\ Events received: 5\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n | Events received: 5\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n / Events received: 5\u001b[K\r\n\n\n\u001b[75D\u001b[4A\n\n\n\n\n\u001b[K\u001b[75D\u001b[2K\r\u001b[?2004l\u001b[?25h\u001b[?1002l\u001b[?1003l\u001b[?1006l\u001b[?2004h\u001b[38;2;90;86;224m> \u001b[0m",
+  "steps": [
+    {
+      "n": 62,
+      "row": 1,
+      "col": 6,
+      "screen": "> go\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+    },
+    {
+      "n": 66,
+      "row": 1,
+      "col": 10,
+      "screen": "> go buil\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+    },
+    {
+      "n": 69,
+      "row": 1,
+      "col": 13,
+      "screen": "> go build -\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+    },
+    {
+      "n": 73,
+      "row": 1,
+      "col": 17,
+      "screen": "> go build -o re\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+    },
+    {
+      "n": 77,
+      "row": 1,
+      "col": 21,
+      "screen": "> go build -o realti\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+    },
+    {
+      "n": 80,
+      "row": 1,
+      "col": 24,
+      "screen": "> go build -o realtime\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+    },
+    {
+      "n": 94,
+      "row": 2,
+      "col": 3,
+      "screen": "> go build -o realtime .\ncl\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+    },
+    {
+      "n": 99,
+      "row": 3,
+      "col": 1,
+      "screen": "> go build -o realtime .\nclear\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+    },
+    {
+      "n": 103,
+      "row": 3,
+      "col": 5,
+      "screen": "> go build -o realtime .\nclear\n./re\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+    },
+    {
+      "n": 107,
+      "row": 3,
+      "col": 9,
+      "screen": "> go build -o realtime .\nclear\n./realti\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+    },
+    {
+      "n": 111,
+      "row": 4,
+      "col": 1,
+      "screen": "> go build -o realtime .\nclear\n./realtime\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+    },
+    {
+      "n": 233,
+      "row": 2,
+      "col": 1,
+      "screen": "> ./realtime\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+    },
+    {
+      "n": 395,
+      "row": 6,
+      "col": 1,
+      "screen": "> ./realtime\n\n \\ Events received: 0\n\n Press any key to exit\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+    },
+    {
+      "n": 509,
+      "row": 6,
+      "col": 1,
+      "screen": "> ./realtime\n\n - Events received: 0\n\n Press any key to exit\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+    },
+    {
+      "n": 661,
+      "row": 6,
+      "col": 1,
+      "screen": "> ./realtime\n\n / Events received: 1\n\n Press any key to exit\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+    },
+    {
+      "n": 813,
+      "row": 6,
+      "col": 1,
+      "screen": "> ./realtime\n\n | Events received: 2\n\n Press any key to exit\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+    },
+    {
+      "n": 965,
+      "row": 6,
+      "col": 1,
+      "screen": "> ./realtime\n\n \\ Events received: 3\n\n Press any key to exit\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+    },
+    {
+      "n": 1117,
+      "row": 6,
+      "col": 1,
+      "screen": "> ./realtime\n\n - Events received: 4\n\n Press any key to exit\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+    },
+    {
+      "n": 1231,
+      "row": 6,
+      "col": 1,
+      "screen": "> ./realtime\n\n / Events received: 5\n\n Press any key to exit\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+    },
+    {
+      "n": 1474,
+      "row": 7,
+      "col": 3,
+      "screen": "> ./realtime\n\n / Events received: 5\n\n Press any key to exit\n\n>\n\n\n\n\n\n\n\n\n\n\n\n"
+    }
+  ]
+}
