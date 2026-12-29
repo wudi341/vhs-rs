@@ -18,6 +18,10 @@ pub fn vhs(dir: &TempDir) -> Command {
 }
 
 fn stdin(dir: &TempDir, args: &[&str], tape: &str) -> Output {
+    stdin_bytes(dir, args, tape.as_bytes())
+}
+
+fn stdin_bytes(dir: &TempDir, args: &[&str], tape: &[u8]) -> Output {
     let mut child = vhs(dir)
         .args(args)
         .stdin(Stdio::piped())
@@ -25,12 +29,7 @@ fn stdin(dir: &TempDir, args: &[&str], tape: &str) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(tape.as_bytes())
-        .unwrap();
+    child.stdin.take().unwrap().write_all(tape).unwrap();
     child.wait_with_output().unwrap()
 }
 
@@ -227,6 +226,30 @@ fn validation_accepts_empty_tapes_without_making_them_executable() {
         assert!(!result.status.success());
         assert!(String::from_utf8_lossy(&result.stderr).contains("no input"));
     }
+}
+
+#[test]
+fn invalid_utf8_never_executes_a_valid_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("existing.txt");
+    fs::write(&dest, "preserve").unwrap();
+    let bytes = b"Output existing.txt\nSleep 200ms\n# truncated character \xe2\x82";
+    fs::write(dir.path().join("bad.tape"), bytes).unwrap();
+    fs::write(
+        dir.path().join("parent.tape"),
+        "Output existing.txt\nSleep 200ms\nSource bad.tape",
+    )
+    .unwrap();
+    for result in [
+        stdin_bytes(&dir, &["-"], bytes),
+        vhs(&dir).arg("bad").output().unwrap(),
+        vhs(&dir).arg("parent").output().unwrap(),
+        vhs(&dir).args(["validate", "*.tape"]).output().unwrap(),
+    ] {
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("UTF-8"));
+    }
+    assert_eq!(fs::read_to_string(dest).unwrap(), "preserve");
 }
 
 #[test]
