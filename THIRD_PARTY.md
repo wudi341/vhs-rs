@@ -1,0 +1,31 @@
+# 来源与许可
+
+VHS-RS 是独立实现的 Rust 项目。命令名、Tape 语法和终端行为参考 [Charmbracelet VHS v2.0.1](https://github.com/charmbracelet/vhs/tree/7952ba1889d6a4349a1e70f4d5c2d00d731dad7a)。本项目与 Charmbracelet 没有隶属关系。
+
+## 随项目提供的内容
+
+| 内容 | 来源 | 许可与署名 |
+| --- | --- | --- |
+| CLI 和 Tape 兼容性、默认配色、Shell 提示符、尺寸与终端行为 | [VHS v2.0.1](https://github.com/charmbracelet/vhs/tree/v2.0.1) | [上游 MIT 文本](licenses/VHS-MIT.txt) |
+| `assets/themes.json` | [上游主题文件](https://github.com/charmbracelet/vhs/blob/v2.0.1/themes.json)，上游通过 [Windows Terminal Themes](https://github.com/atomcorp/themes) 汇集 | [主题仓库附带说明](licenses/windows-terminal-themes.txt)。各主题归原作者所有，原始 `meta.credits` 姓名和链接保留在数据文件中 |
+| `assets/DejaVuSansMono.ttf` | [DejaVu Fonts 2.37](https://github.com/dejavu-fonts/dejavu-fonts/tree/version_2_37)，未经修改的 DejaVu Sans Mono 常规字形 | [Bitstream Vera 和 Arev 许可](licenses/DejaVu.txt) |
+| `assets/showcase.gif` | 在 Linux 上用本项目运行 [showcase.tape](examples/showcase.tape) 生成 | [本项目 MIT 文本](LICENSE) |
+
+主题文件 SHA-256 为 `a876676821391669c3074c1c6b2513e43f85d8e353366c1fb52e42e1fbdf20d0`。字体文件 SHA-256 为 `54bf827eb99404e8f430c330ad30f063334f637eba0109b6a18d4f566a8e9dd8`。
+
+## Rust 依赖
+
+[依赖许可文本](licenses/DEPENDENCIES.txt) 列出锁定依赖图中的包、版本和选用的许可，涵盖所有目标平台和构建特性。实际链接的组件因平台与特性而异。主要组件包括 Alacritty Terminal、portable-pty、fontdb、Swash、gif、png、Clap、arboard 和 russh。
+
+更新 `Cargo.lock` 时，可以使用以下命令复核。`cargo-about` 只用于发布前检查。
+
+```sh
+cargo tree --locked --target all --all-features --edges normal,build
+cargo about generate --locked --all-features --fail --format json -o target/licenses.json
+```
+
+发布时保留 `LICENSE`、本文件和 `licenses/`。对于包里没有附带完整许可的条目，核对各自的上游版本，特别是 [objc2](https://github.com/madsmtm/objc2/blob/d7d2fa23ceaa5e6096c923b081040e5d81b3b9df/LICENSE.md)、[windows-rs](https://github.com/microsoft/windows-rs/blob/db06b51c2ebb743efb544d40e3064efa49f28d38/license-mit)、[winapi-rs](https://github.com/retep998/winapi-rs/blob/0.3/LICENSE-MIT)、[rust-delegate](https://github.com/Kobzol/rust-delegate/blob/b129d4cbf4cc499eff7743365dcb0fe5d8d2e820/LICENSE-MIT) 和 r-efi 的 `AUTHORS`。
+
+## 外部程序
+
+FFmpeg 是可选的外部进程。项目没有捆绑 FFmpeg、Shell、原版 VHS 可执行文件、浏览器或用户机器上的其他字体。单独分发这些程序或字体时，请查看其各自的许可。

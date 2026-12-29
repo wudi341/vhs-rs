@@ -77,6 +77,32 @@ impl Session {
         })
     }
 
+    #[cfg(unix)]
+    fn hangup_foreground(&self) {
+        use nix::{
+            sys::signal::{Signal, killpg},
+            unistd::{Pid, getpgrp},
+        };
+        let Some(group) = self.master.process_group_leader() else {
+            return;
+        };
+        if group <= 1
+            || Some(group as u32) == self.child.process_id()
+            || group == getpgrp().as_raw()
+        {
+            return;
+        }
+        // Let the shell reap its foreground job before hanging up the shell.
+        if killpg(Pid::from_raw(group), Signal::SIGHUP).is_ok() {
+            for _ in 0..10 {
+                if self.master.process_group_leader() != Some(group) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
     pub fn read(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>> {
         if self.eof {
             thread::sleep(timeout);
@@ -106,6 +132,8 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         if let Ok(None) = self.child.try_wait() {
+            #[cfg(unix)]
+            self.hangup_foreground();
             let _ = self.child.kill();
         }
         let _ = self.child.wait();
@@ -125,20 +153,83 @@ fn shell(name: &str) -> Result<CommandBuilder> {
             cmd.env("PROMPT", "%F{#5B56E0}> %F{reset_color}");
             cmd.args(["--histnostore", "--no-rcs"]);
         }
-        "fish" => cmd.args(["--login","--no-config","--private",
-            "-C","function fish_greeting; end",
-            "-C","function fish_prompt; set_color 5B56E0; echo -n '> '; set_color normal; end"]),
-        "osh" => { cmd.env("PS1", prompt); cmd.arg("--norc"); }
-        "nu" => cmd.args(["--execute", "$env.PROMPT_COMMAND = {'\x1b[;38;2;91;86;224m>\x1b[m '}; $env.PROMPT_COMMAND_RIGHT = {''}"]),
-        "xonsh" => cmd.args(["--no-rc", "-D", "PROMPT=\x1b[;38;2;91;86;224m>\x1b[m "]),
-        "cmd" | "cmd.exe" => cmd.args(["/k","prompt=^> "]),
+        "fish" => cmd.args([
+            "--login",
+            "--no-config",
+            "--private",
+            "-C",
+            "function fish_greeting; end",
+            "-C",
+            "function fish_prompt; set_color 5B56E0; echo -n '> '; set_color normal; end",
+        ]),
+        "osh" => {
+            cmd.env("PS1", prompt);
+            cmd.arg("--norc");
+        }
+        "nu" => cmd.args([
+            "--no-config-file",
+            "--no-history",
+            "--execute",
+            concat!(
+                "$env.config.show_banner = false; ",
+                "$env.PROMPT_COMMAND = {'\x1b[38;2;91;86;224m>\x1b[m '}; ",
+                "$env.PROMPT_COMMAND_RIGHT = {''}; $env.PROMPT_INDICATOR = ''",
+            ),
+        ]),
+        "xonsh" => cmd.args([
+            "--no-rc",
+            "-D",
+            "XONSH_SUPPRESS_WELCOME=True",
+            "-D",
+            "XONSH_HISTORY_BACKEND=dummy",
+            "-D",
+            "PROMPT={#5B56E0}> {RESET}",
+        ]),
+        "cmd" | "cmd.exe" => cmd.args(["/k", "prompt=^> "]),
         "powershell" | "pwsh" => {
-            if name == "pwsh" { cmd.arg("-Login"); }
+            if name == "pwsh" {
+                cmd.arg("-Login");
+            }
             cmd.args(["-NoLogo", "-NoProfile", "-NoExit", "-Command",
                 "Set-PSReadLineOption -HistorySaveStyle SaveNothing; function prompt { Write-Host '>' -NoNewline -ForegroundColor Blue; return ' ' }"]);
         }
-        "sh" | "ksh" | "dash" => { cmd.env("PS1", "> "); cmd.arg("-i"); }
+        "sh" | "ksh" | "dash" => {
+            cmd.env("PS1", "> ");
+            cmd.arg("-i");
+        }
         _ => bail!("invalid shell {name:?}"),
     }
     Ok(cmd)
+}
+
+// Some container init processes do not reap orphaned shell jobs. This is
+// deliberately limited to standalone CLI use, after all direct children exit.
+#[cfg(target_os = "linux")]
+pub struct Reaper(bool);
+
+#[cfg(target_os = "linux")]
+impl Reaper {
+    pub fn new() -> Self {
+        Self(nix::sys::prctl::set_child_subreaper(true).is_ok())
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Reaper {
+    fn drop(&mut self) {
+        use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
+        if !self.0 {
+            return;
+        }
+        let deadline = std::time::Instant::now() + Duration::from_millis(50);
+        loop {
+            match waitpid(None, Some(WaitPidFlag::WNOHANG)) {
+                Ok(WaitStatus::StillAlive) if std::time::Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(2))
+                }
+                Ok(WaitStatus::StillAlive) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+    }
 }

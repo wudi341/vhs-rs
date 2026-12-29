@@ -1,5 +1,6 @@
 //! Parsing never launches a shell. Locations survive Source expansion so that
 //! runtime failures point back to the command that failed.
+mod display;
 mod lexer;
 
 use std::fmt;

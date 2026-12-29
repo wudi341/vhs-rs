@@ -137,8 +137,9 @@ fn errors_precede_shell_and_writes() {
     assert!(
         !vhs(&dir)
             .args(["publish", "example.tape"])
-            .status()
+            .output()
             .unwrap()
+            .status
             .success()
     );
 }
@@ -279,4 +280,178 @@ fn ffmpeg_outputs_have_even_dimensions_and_correct_codecs() {
             .unwrap();
         assert!((0.18..=0.30).contains(&seconds), "{seconds}");
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn interrupt_reaps_jobs_and_preserves_existing_files() {
+    use nix::{
+        sys::signal::{Signal, kill},
+        unistd::Pid,
+    };
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+    for command in [
+        "sh -c 'echo $$ > job.pid; exec sleep 30'",
+        "sleep 30 & echo $! > job.pid; wait",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("record.gif");
+        fs::write(&target, b"previous").unwrap();
+        let id = dir.path().join("job.pid");
+        let mut child = vhs(&dir)
+            .arg("-q")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(
+            child.stdin.take().unwrap(),
+            "Output record.gif\nSet TypingSpeed 0ms\nType \"{command}\"\nEnter\nSleep 35s"
+        )
+        .unwrap();
+        let start = Instant::now();
+        let pid = loop {
+            if let Ok(text) = fs::read_to_string(&id)
+                && !text.trim().is_empty()
+            {
+                break text;
+            }
+            if start.elapsed() > Duration::from_secs(10) {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("recorded command did not start");
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        let interrupted = Instant::now();
+        kill(Pid::from_raw(child.id() as i32), Signal::SIGTERM).unwrap();
+        while child.try_wait().unwrap().is_none() {
+            if interrupted.elapsed() > Duration::from_secs(3) {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("cancellation timed out");
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let result = child.wait_with_output().unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("cancelled"));
+        assert!(!Path::new("/proc").join(pid.trim()).exists());
+        assert_eq!(fs::read(&target).unwrap(), b"previous");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "optional interactive shell matrix, testing the shells found on PATH"]
+fn installed_shells_can_execute_and_wait_for_output() {
+    for shell in [
+        "bash", "zsh", "fish", "nu", "pwsh", "xonsh", "osh", "sh", "dash", "ksh",
+    ] {
+        if which::which(shell).is_err() {
+            continue;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let script = format!(
+            r#"Output test.txt
+Set Shell {shell}
+Set Rows 12 Set Columns 60
+Set TypingSpeed 35ms
+Set WaitTimeout 4s
+Type "echo READY123"
+Enter
+Wait+Screen /(?m)^READY123$/
+Wait+Line />$/
+"#
+        );
+        fs::write(dir.path().join("shell.tape"), script).unwrap();
+        let output = vhs(&dir)
+            .env("HOME", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path().join(".config"))
+            .env("XDG_CACHE_HOME", dir.path().join(".cache"))
+            .env("XDG_DATA_HOME", dir.path().join(".local/share"))
+            .env("POWERSHELL_TELEMETRY_OPTOUT", "1")
+            .env("POWERSHELL_UPDATECHECK", "Off")
+            .env("DOTNET_CLI_TELEMETRY_OPTOUT", "1")
+            .args(["-q", "shell.tape"])
+            .output()
+            .unwrap();
+        eprintln!("testing {shell}");
+        success(&output);
+        let text = fs::read_to_string(dir.path().join("test.txt")).unwrap();
+        let sep = "─".repeat(80) + "\n";
+        let last = text.split_terminator(&sep).last().unwrap().trim();
+        assert!(
+            last.ends_with("> echo READY123\nREADY123\n>"),
+            "{shell}: {last:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn native_media_without_ffmpeg_and_failure_preserves_video() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    symlink(which::which("bash").unwrap(), bin.join("bash")).unwrap();
+    let script = dir.path().join("tiny.tape");
+    fs::write(&script,"Output tiny.gif Set Width 330 Set Height 180 Set Padding 10 Sleep 90ms Screenshot tiny.png").unwrap();
+    let run = |extra: &[&str]| {
+        vhs(&dir)
+            .env("PATH", &bin)
+            .args(["-q", "tiny"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    success(&run(&[]));
+    assert_eq!(gif_size(&dir.path().join("tiny.gif")), (330, 180));
+    assert_eq!(png_size(&dir.path().join("tiny.png")), (330, 180));
+    let movie = dir.path().join("movie.mp4");
+    fs::write(&movie, "keep").unwrap();
+    let output = run(&["-o", "movie.mp4"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("ffmpeg"));
+    let broken = bin.join("ffmpeg");
+    fs::write(
+        &broken,
+        "#!/bin/sh\necho 'test encoder error' >&2\nexit 7\n",
+    )
+    .unwrap();
+    fs::set_permissions(&broken, fs::Permissions::from_mode(0o700)).unwrap();
+    let output = run(&["-o", "movie.mp4"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("test encoder error"));
+    assert_eq!(fs::read(&movie).unwrap(), b"keep");
+}
+
+#[cfg(unix)]
+#[test]
+fn viewport_scroll_includes_history_and_typing_returns_to_live_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = stdin(
+        &dir,
+        &["-q"],
+        r#"Output live.txt
+Set Shell bash Set Rows 4 Set Columns 40 Set TypingSpeed 15ms
+Type "printf 'r%s\n' {1..8}" Enter Wait
+ScrollUp@10ms 3
+ScrollDown 2
+Type "x"
+"#,
+    );
+    success(&output);
+    let text = fs::read_to_string(dir.path().join("live.txt")).unwrap();
+    let sep = "─".repeat(80) + "\n";
+    let screens: Vec<_> = text.split_terminator(&sep).collect();
+    assert_eq!(screens[2], "r6\nr7\nr8\n>\n");
+    assert_eq!(screens[3], "r3\nr4\nr5\nr6\n");
+    assert_eq!(screens[4], "r5\nr6\nr7\nr8\n");
+    assert_eq!(screens[5], "r6\nr7\nr8\n> x\n");
 }

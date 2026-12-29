@@ -45,7 +45,7 @@ pub fn record(plan: &Plan, layout: Layout, quiet: bool) -> Result<Timeline> {
     for command in &plan.actions {
         plan.check()?;
         if !quiet {
-            println!("{}", command.text);
+            println!("{command}");
         }
         r.execute(&command.op)
             .with_context(|| format!("{}: {}", command.at, command.text))?;
@@ -102,7 +102,12 @@ impl Recorder<'_> {
                 last = Some(Instant::now());
             }
             ensure!(!self.session.eof, "shell exited before showing a prompt");
-            if last.is_some_and(|t| t.elapsed() >= READY_QUIET) {
+            // PowerShell emits control sequences before PSReadLine starts.
+            // Waiting for the prompt avoids the PTY echoing the first keys.
+            let expects_prompt = matches!(self.plan.settings.shell.as_str(), "pwsh" | "powershell");
+            if last.is_some_and(|t| t.elapsed() >= READY_QUIET)
+                && (!expects_prompt || self.term.current_line().ends_with('>'))
+            {
                 break;
             }
         }
@@ -141,6 +146,7 @@ impl Recorder<'_> {
 
     fn advance(&mut self, deadline: Instant, condition: Option<(bool, &Regex)>) -> Result<()> {
         loop {
+            self.plan.check()?;
             let now = Instant::now();
             self.sample(now)?;
             if let Some((screen, pattern)) = condition {

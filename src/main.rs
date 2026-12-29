@@ -35,7 +35,7 @@ fn check_cancelled() -> Result<()> {
 #[derive(Parser)]
 #[command(
     name = "vhs",
-    version,
+    version=concat!("version v",env!("CARGO_PKG_VERSION")),
     about = "Script and record a terminal session using a VHS tape.",
     disable_version_flag = true
 )]
@@ -97,6 +97,10 @@ enum Action {
 
 fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
+    // In single-session mode we own all child processes. Avoid inheriting
+    // orphaned jobs into a long-running SSH server with concurrent sessions.
+    #[cfg(target_os = "linux")]
+    let _reaper = matches!(cli.command, None | Some(Action::Record { .. })).then(pty::Reaper::new);
     match run(cli) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
@@ -150,14 +154,14 @@ fn run(cli: Cli) -> Result<()> {
         None => {
             let (name, input) = match cli.file {
                 Some(name) if name != Path::new("-") => {
+                    if !cli.quiet {
+                        eprintln!("File: {}", name.display());
+                    }
                     let mut path = name.into_os_string();
                     if !path.to_string_lossy().ends_with(".tape") {
                         path.push(".tape");
                     }
                     let path = PathBuf::from(path);
-                    if !cli.quiet {
-                        eprintln!("File: {}", path.display());
-                    }
                     let input = read_tape(&path)?;
                     (path, input)
                 }
@@ -175,6 +179,9 @@ fn run(cli: Cli) -> Result<()> {
             let plan = Plan::build(commands, &cli.output, cli.quiet)?;
             ctrlc::set_handler(|| CANCELLED.store(true, Ordering::Relaxed))?;
             render_plan(&plan, cli.quiet)?;
+            if !cli.quiet && !cli.publish && std::env::var_os("VHS_PUBLISH").is_none() {
+                eprintln!("Host your GIF on vhs.charm.sh: vhs publish <file>.gif");
+            }
             if (cli.publish || std::env::var("VHS_PUBLISH").as_deref() == Ok("true"))
                 && let Some(file) = &plan.outputs.gif
             {
@@ -190,16 +197,7 @@ fn render_plan(plan: &Plan, quiet: bool) -> Result<()> {
     let layout = Layout::new(&plan.settings, cell)?;
     let timeline = recorder::record(plan, layout, quiet)?;
     output::save(plan, layout, fonts, &timeline, quiet)?;
-    if !quiet {
-        eprintln!(
-            "{}x{} ({}x{}) {} samples",
-            layout.width,
-            layout.height,
-            layout.cols,
-            layout.rows,
-            timeline.runs.iter().map(|r| r.ticks).sum::<u64>()
-        );
-    }
+
     Ok(())
 }
 

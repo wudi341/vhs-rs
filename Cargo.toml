@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [features]
 default = ["ssh"]
-ssh = ["dep:rand", "dep:russh", "dep:tokio", "dep:nix"]
+ssh = ["dep:rand", "dep:russh", "dep:tokio", "nix/user"]
 
 [dependencies]
 alacritty_terminal = "0.26"
@@ -35,11 +35,11 @@ serde_json = "1"
 strsim = "0.11"
 swash = "0.2"
 tempfile = "3"
-tokio = { version = "1", features = ["rt", "macros", "fs", "process", "io-util", "net", "sync", "time"], optional = true }
+tokio = { version = "1", features = ["rt", "macros", "fs", "io-util", "net", "sync", "time"], optional = true }
 which = "8"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", features = ["user", "signal"], optional = true }
+nix = { version = "0.32", features = ["process", "signal"] }
 
 [profile.release]
 lto = "thin"

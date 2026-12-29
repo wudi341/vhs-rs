@@ -224,7 +224,7 @@ impl Plan {
                 }
             }
             if !quiet {
-                println!("{}", command.text);
+                println!("{command}");
             }
         }
         if !overrides.is_empty() {

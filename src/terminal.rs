@@ -211,16 +211,23 @@ impl Terminal {
         }
         let colors = self.theme.overrides(self.term.colors());
         let mut same = previous.is_some_and(|p| p.cursor == cursor && *p.colors == colors);
-        let rows = (0..usize::from(self.layout.rows))
-            .map(|i| {
-                let cells = self.row(i);
-                if let Some(row) = previous.map(|p| &p.rows[i]).filter(|r| r.as_ref() == cells) {
-                    return row.clone();
-                }
-                same = false;
-                Arc::from(cells)
-            })
-            .collect();
+        let mut rows: Vec<Arc<[Cell]>> = Vec::with_capacity(self.layout.rows.into());
+        for i in 0..usize::from(self.layout.rows) {
+            let cells = self.row(i);
+            if let Some(row) = previous.map(|p| &p.rows[i]).filter(|r| r.as_ref() == cells) {
+                rows.push(row.clone());
+                continue;
+            }
+            same = false;
+            // Reuse blank/fill rows and the previous row below us when a
+            // command scrolls output up one line.
+            let shared = rows.last().filter(|r| r.as_ref() == cells).or_else(|| {
+                previous
+                    .and_then(|p| p.rows.get(i + 1))
+                    .filter(|r| r.as_ref() == cells)
+            });
+            rows.push(shared.cloned().unwrap_or_else(|| Arc::from(cells)));
+        }
         if same {
             return None;
         }

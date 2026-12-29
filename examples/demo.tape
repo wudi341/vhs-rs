@@ -18,4 +18,3 @@ Type "echo 'Welcome to VHS!'" Sleep 500ms Enter
 # Use Wait for a prompt, or Sleep for a fixed time.
 # Screenshot demo.png
 Sleep 5s
-

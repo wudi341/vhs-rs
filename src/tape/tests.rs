@@ -6,6 +6,9 @@ fn parse_str(input: &str) -> Result<Vec<Command>> {
 
 #[test]
 fn compact_timing_and_raw_text() {
+    assert!(
+        matches!(&parse_str("Type@0 hello").unwrap()[0].op,Op::Type(t,Some(d)) if t=="hello" && d.is_zero())
+    );
     let commands = parse_str("\u{feff}# test\r\nType@.1 `printf 'a\\nb' #` Sleep 500 ms Enter@1s 2\r\nCopy hello world Paste").unwrap();
     assert_eq!(commands.len(), 5);
     assert!(
@@ -96,4 +99,27 @@ fn source_omits_outputs_and_detects_recursion() {
     );
     fs::write(&part, "").unwrap();
     assert!(parse(&main, "Source part.tape").is_err());
+}
+
+#[test]
+fn log_uses_vhs_defaults_and_preserves_literal_times() {
+    let src = r#"Output "file.txt" Set TypingSpeed .05 Type@0 message Enter Wait+Screen@1 m /ready/ Ctrl+Alt+Left ScrollUp@5ms Sleep .25"#;
+    let lines: Vec<_> = parse_str(src)
+        .unwrap()
+        .into_iter()
+        .map(|c| c.to_string())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "Output .txt file.txt",
+            "Set TypingSpeed .05s",
+            "Type 0s message",
+            "Enter 1",
+            "Wait 1m Screen ready",
+            "Ctrl Alt Left",
+            "ScrollUp 5ms 1",
+            "Sleep .25s"
+        ]
+    );
 }

@@ -28,9 +28,6 @@ pub fn save(
     let mut renderer = Renderer::new(&plan.settings, layout, fonts)?;
     for (path, snapshot) in &timeline.shots {
         plan.check()?;
-        if !quiet {
-            eprintln!("Creating {}...", path.display());
-        }
         renderer.draw(&timeline.load(*snapshot)?);
         let file = Staged::new(path)?;
         let mut writer = BufWriter::new(file.file()?);

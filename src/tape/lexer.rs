@@ -143,7 +143,7 @@ impl<'a> Lexer<'a> {
             "ms" => 0.001,
             "s" => 1.0,
             "m" => 60.0,
-            _ if self.peek().is_some_and(|c| c.is_ascii_lowercase()) => {
+            _ if self.rest().starts_with(|c: char| c.is_ascii_lowercase()) => {
                 bail!("invalid duration unit {unit:?} (expected ms, s or m)")
             }
             _ => return Ok(1.0),

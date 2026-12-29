@@ -5,7 +5,7 @@ Output out/showcase.webm
 Output out/showcase.txt
 
 Set Shell bash
-Set Width 860
+Set Width 748
 Set Height 406
 Set FontSize 23
 Set FontFamily "DejaVu Sans Mono"
@@ -21,9 +21,16 @@ Set BorderRadius 16
 Set CursorBlink false
 Set WaitTimeout 3s
 
+# Define a small colored report before capture starts.
 Hide
-Type@0 `status() { printf '\033[1;36m╭──────────────────────────────────────────╮\033[0m\n'; printf '\033[1;36m│\033[0m  \033[1;32m✓\033[0m  %s\n' 'Native rendering                     '$'\033[1;36m│\033[0m'; printf '\033[1;36m│\033[0m  \033[1;32m✓\033[0m  %s\n' 'GIF  ·  MP4  ·  WebM                 '$'\033[1;36m│\033[0m'; printf '\033[1;36m╰──────────────────────────────────────────╯\033[0m\n'; }`
-Enter
+Set TypingSpeed 0ms
+Type "status() {" Enter
+Type "  printf '\033[1;36m╭──────────────────────────────────────────╮\033[0m\n'" Enter
+Type "  printf '\033[1;36m│  \033[1;32m✓\033[0m  Native rendering                     \033[1;36m│\033[0m\n'" Enter
+Type "  printf '\033[1;36m│  \033[1;32m✓\033[0m  GIF  ·  MP4  ·  WebM                 \033[1;36m│\033[0m\n'" Enter
+Type "  printf '\033[1;36m╰──────────────────────────────────────────╯\033[0m\n'" Enter
+Type "}" Enter
+Set TypingSpeed 44ms
 Wait
 Ctrl+L
 Show
@@ -40,4 +47,3 @@ Wait
 Sleep 300ms
 Screenshot out/showcase.png
 Sleep 1s
-

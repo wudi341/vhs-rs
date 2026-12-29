@@ -47,7 +47,14 @@ impl Timeline {
             .rows
             .iter()
             .enumerate()
-            .filter(|(i, r)| previous.is_none_or(|prev| !Arc::ptr_eq(r, &prev.rows[*i])))
+            .filter(|(i, r)| {
+                let repeated = *i > 0 && Arc::ptr_eq(r, &frame.rows[*i - 1]);
+                let retained = previous.is_some_and(|p| {
+                    Arc::ptr_eq(r, &p.rows[*i])
+                        || p.rows.get(i + 1).is_some_and(|next| Arc::ptr_eq(r, next))
+                });
+                !repeated && !retained
+            })
             .map(|(_, r)| std::mem::size_of_val(r.as_ref()))
             .sum::<usize>()
             + std::mem::size_of_val(frame.rows.as_slice());

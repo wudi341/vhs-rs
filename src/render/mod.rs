@@ -64,23 +64,37 @@ impl Renderer {
             self.text.pixels.fill(opaque(colors.background()));
             for (row, cells) in frame.rows.iter().enumerate() {
                 let y = y0 + row as i32 * h as i32;
-                for (col, c) in cells.iter().enumerate() {
-                    let flags = c.flags;
-                    if flags.contains(Flags::WIDE_CHAR_SPACER) {
-                        continue;
+                let mut x = x0;
+                // Common case: one continuous background for the whole line.
+                for run in cells.chunk_by(|a, b| {
+                    a.bg == b.bg
+                        && !(a.flags | b.flags)
+                            .intersects(Flags::INVERSE | Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER)
+                }) {
+                    let c = &run[0];
+                    let span = run.len() as u32 * w;
+                    if !c.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                        let (_, bg) = colors_for(c, colors);
+                        if bg != colors.background() {
+                            self.text.rect(x, y, cell_width(c, span), h, bg);
+                        }
                     }
-                    let (_, bg) = colors_for(c, colors);
-                    if bg != colors.background() {
-                        self.text
-                            .rect(x0 + col as i32 * w as i32, y, cell_width(c, w), h, bg);
-                    }
+                    x += span as i32;
                 }
             }
             // Complete backgrounds first so italic glyphs can overhang.
             for (row, cells) in frame.rows.iter().enumerate() {
                 let y = y0 + row as i32 * h as i32;
                 for (col, c) in cells.iter().enumerate() {
-                    if c.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                    if c.flags.contains(Flags::WIDE_CHAR_SPACER)
+                        || (c.c == ' '
+                            && c.extra.is_none()
+                            && !c.flags.intersects(
+                                Flags::ALL_UNDERLINES
+                                    | Flags::STRIKEOUT
+                                    | crate::terminal::OVERLINE,
+                            ))
+                    {
                         continue;
                     }
                     let x = x0 + col as i32 * w as i32;

@@ -59,6 +59,10 @@ impl Fonts {
     pub fn new(s: &Settings) -> Result<(Self, CellSize)> {
         let mut db = Database::new();
         db.load_system_fonts();
+        Self::from_database(s, db)
+    }
+
+    fn from_database(s: &Settings, mut db: Database) -> Result<(Self, CellSize)> {
         if !db.faces().any(|f| {
             f.families
                 .iter()
@@ -272,4 +276,23 @@ fn measure(font: FontRef<'_>, s: &Settings) -> Option<CellSize> {
         left: (spacing / 2.).max(0.) as i32,
         stroke: (s.font_size as f32 / 15.).round().max(1.) as u32,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn bundled_font_works_without_a_system_font_database() {
+        let settings = Settings {
+            font_family: "Unavailable".into(),
+            font_size: 20,
+            ..Settings::default()
+        };
+        let (mut fonts, cell) = Fonts::from_database(&settings, Database::new()).unwrap();
+        assert_eq!((cell.w, cell.h), (13, 24));
+        for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+            let glyphs = fonts.glyphs('W', &[], bold, italic, false, cell);
+            assert!(glyphs.iter().any(|g| g.image.data.iter().any(|&v| v != 0)));
+        }
+    }
 }

@@ -17,6 +17,8 @@ pub struct Animation {
     output: Staged,
     encoder: Encoder<BufWriter<File>>,
     previous: Vec<Pixel>,
+    last_indices: Vec<u8>,
+    last_lzw: Vec<u8>,
     rate: f64,
     ticks: u64,
     written_cs: u64,
@@ -36,6 +38,8 @@ impl Animation {
             output,
             encoder,
             previous: vec![[0; 4]; width as usize * height as usize],
+            last_indices: Vec::new(),
+            last_lzw: Vec::new(),
             rate,
             ticks: 0,
             written_cs: 0,
@@ -56,15 +60,39 @@ impl Animation {
             "GIF frame duration exceeds one year"
         );
         let mut frame = difference(&mut self.previous, image);
-        while delay != 0 {
+        loop {
             frame.delay = delay.min(u16::MAX as u64) as u16;
-            self.encoder.write_frame(&frame)?;
             delay -= u64::from(frame.delay);
-            if delay > 0 {
-                frame = hold();
+            self.write(frame)?;
+            if delay == 0 {
+                break;
             }
+            frame = hold();
         }
         self.written_cs = end;
+        Ok(())
+    }
+
+    // GIF LZW encodes only the indices. When a TUI recolors an otherwise
+    // identical region we can keep the compressed bytes and swap the palette.
+    fn write(&mut self, frame: Frame<'_>) -> Result<()> {
+        if frame.buffer.len() < 16 * 1024 {
+            self.encoder.write_frame(&frame)?;
+            return Ok(());
+        }
+        if self.last_indices != frame.buffer.as_ref() {
+            self.last_indices = frame.buffer.into_owned();
+            let mut raw = Frame {
+                buffer: Cow::Borrowed(&self.last_indices),
+                ..Frame::default()
+            };
+            raw.make_lzw_pre_encoded();
+            self.last_lzw = raw.buffer.into_owned();
+        }
+        self.encoder.write_lzw_pre_encoded_frame(&Frame {
+            buffer: Cow::Borrowed(&self.last_lzw),
+            ..frame
+        })?;
         Ok(())
     }
 
@@ -113,17 +141,24 @@ fn difference(previous: &mut [Pixel], current: &Canvas) -> Frame<'static> {
         return hold();
     }
     let (w, h) = (x1 - x0, y1 - y0);
-    let mut pixels = Vec::with_capacity(w * h);
+    // Quantize through a repeatable view. This avoids another full-size
+    // RGBA buffer on a complete screen refresh.
+    let pixels =
+        previous
+            .chunks_exact(stride)
+            .zip(current.pixels.chunks_exact(stride))
+            .skip(y0)
+            .take(h)
+            .flat_map(|(old, new)| {
+                old[x0..x1].iter().zip(&new[x0..x1]).map(|(before, after)| {
+                    if before == after { [0; 4] } else { *after }
+                })
+            });
+    let (palette, buffer) = quantize(pixels, w * h);
     for y in y0..y1 {
         let start = y * stride + x0;
-        let old = &mut previous[start..start + w];
-        let new = &current.pixels[start..start + w];
-        for (before, after) in old.iter_mut().zip(new) {
-            pixels.push(if *before == *after { [0; 4] } else { *after });
-            *before = *after;
-        }
+        previous[start..start + w].copy_from_slice(&current.pixels[start..start + w]);
     }
-    let (palette, buffer) = quantize(&pixels);
     Frame {
         top: y0 as u16,
         left: x0 as u16,
@@ -136,12 +171,12 @@ fn difference(previous: &mut [Pixel], current: &Canvas) -> Frame<'static> {
     }
 }
 
-fn quantize(pixels: &[Pixel]) -> (Vec<u8>, Vec<u8>) {
+fn quantize(pixels: impl Iterator<Item = Pixel> + Clone, len: usize) -> (Vec<u8>, Vec<u8>) {
     let mut palette = vec![0, 0, 0];
-    let mut indices = Vec::with_capacity(pixels.len());
+    let mut indices = Vec::with_capacity(len);
     let mut map = HashMap::new();
     let (mut last, mut index) = ([0; 4], 0u8);
-    for &p in pixels {
+    let exact = pixels.clone().try_for_each(|p| {
         if p != last {
             index = if p[3] == 0 {
                 0
@@ -149,7 +184,7 @@ fn quantize(pixels: &[Pixel]) -> (Vec<u8>, Vec<u8>) {
                 n
             } else {
                 if palette.len() == 768 {
-                    return reduce(pixels);
+                    return Err(());
                 }
                 let n = (palette.len() / 3) as u8;
                 palette.extend_from_slice(&p[..3]);
@@ -159,8 +194,13 @@ fn quantize(pixels: &[Pixel]) -> (Vec<u8>, Vec<u8>) {
             last = p;
         }
         indices.push(index);
+        Ok(())
+    });
+    if exact.is_ok() {
+        (palette, indices)
+    } else {
+        reduce(pixels, indices)
     }
-    (palette, indices)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -211,10 +251,10 @@ impl Region {
 
 // Bounded histogram for antialiased text, color emoji and image margins.
 // Split the most visually varied region until the local table fits.
-fn reduce(pixels: &[Pixel]) -> (Vec<u8>, Vec<u8>) {
+fn reduce(pixels: impl Iterator<Item = Pixel> + Clone, mut indices: Vec<u8>) -> (Vec<u8>, Vec<u8>) {
     let mut histogram = vec![Bin::default(); 1 << 15];
     let mut used = Vec::new();
-    for &p in pixels {
+    for p in pixels.clone() {
         if p[3] == 0 {
             continue;
         }
@@ -262,10 +302,8 @@ fn reduce(pixels: &[Pixel]) -> (Vec<u8>, Vec<u8>) {
         }
         palette.extend_from_slice(&total.mean());
     }
-    let indices = pixels
-        .iter()
-        .map(|&p| if p[3] == 0 { 0 } else { lookup[bucket(p)] })
-        .collect();
+    indices.clear();
+    indices.extend(pixels.map(|p| if p[3] == 0 { 0 } else { lookup[bucket(p)] }));
     (palette, indices)
 }
 
@@ -295,10 +333,13 @@ mod tests {
         let pixels: Vec<_> = (0..4096)
             .map(|v| [(v & 255) as u8, (v >> 4) as u8, (v % 43) as u8, 255])
             .collect();
-        let (palette, indices) = quantize(&pixels);
+        let (palette, indices) = quantize(pixels.iter().copied(), pixels.len());
         assert_eq!(palette.len(), 768);
         assert!(indices.iter().all(|&i| i > 0));
-        assert_eq!((palette, indices), quantize(&pixels));
+        assert_eq!(
+            (palette, indices),
+            quantize(pixels.iter().copied(), pixels.len())
+        );
     }
 
     #[test]
@@ -321,5 +362,41 @@ mod tests {
             cs += u32::from(frame.delay);
         }
         assert_eq!(cs, 70_100);
+    }
+
+    #[test]
+    fn palette_changes_keep_compressed_indices_and_decode_exactly() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("palette.gif");
+        let mut encoder = Animation::new(&path, 200, 100, 25.).unwrap();
+        let colors = [[5, 55, 245, 255], [200, 0, 10, 255], [45, 160, 100, 255]];
+        let mut cached = None;
+        for color in colors {
+            let img = Canvas::new(200, 100, color);
+            encoder.push(&img, 1).unwrap();
+            assert!(!encoder.last_lzw.is_empty());
+            assert_eq!(
+                encoder.last_lzw,
+                *cached.get_or_insert_with(|| encoder.last_lzw.clone())
+            );
+        }
+        encoder.finish().unwrap();
+        let mut options = gif::DecodeOptions::new();
+        options.set_color_output(gif::ColorOutput::RGBA);
+        let mut decoder = options.read_info(File::open(path).unwrap()).unwrap();
+        for color in colors {
+            let frame = decoder.read_next_frame().unwrap().unwrap();
+            assert_eq!(frame.delay, 4);
+            assert_eq!(frame.buffer.len(), 200 * 100 * 4);
+            assert!(
+                frame
+                    .buffer
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|px| *px == color)
+            );
+        }
+        assert!(decoder.read_next_frame().unwrap().is_none());
     }
 }
