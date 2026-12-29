@@ -346,12 +346,23 @@ mod tests {
         Ok(())
     }
 
+    fn check_fixture(data: &str) -> anyhow::Result<()> {
+        let proof: serde_json::Value = serde_json::from_str(data)?;
+        let name = proof["script"].as_str().unwrap();
+        let bytes = proof["terminal"].as_str().unwrap().as_bytes();
+        check_replay(name, bytes, &proof)
+    }
+
     #[test]
     fn bubble_tea_realtime_repaints_match_recorded_screens() -> anyhow::Result<()> {
-        let proof: serde_json::Value =
-            serde_json::from_str(include_str!("../tests/fixtures/realtime.json"))?;
-        let bytes = proof["terminal"].as_str().unwrap().as_bytes();
-        check_replay("bubbletea/realtime", bytes, &proof)
+        check_fixture(include_str!("../tests/fixtures/realtime.json"))
+    }
+
+    #[test]
+    fn tab_echo_during_startup_moves_the_cursor_without_inserting_text() -> anyhow::Result<()> {
+        // Byte 106 is the first Tab echoed while the app is still building.
+        // The following clear would hide a stray tab in the final snapshot.
+        check_fixture(include_str!("../tests/fixtures/composable-views.json"))
     }
 
     /// Replay the same application bytes regardless of the local CPU load.

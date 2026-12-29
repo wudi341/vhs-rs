@@ -1,0 +1,28 @@
+{
+  "script": "bubbletea/composable-views",
+  "rows": 18,
+  "columns": 75,
+  "terminal_replies": "\u001b]11;rgb:1717/1717/1717\u0007\u001b[2;1R",
+  "sha256": "18d8daf9dbf8b260b4f88442e411ff65048c03428e5b804ece2bfe14e6302dc8",
+  "terminal": "\u001b[?2004h\u001b[38;2;90;86;224m> \u001b[0m\r\u001b[K\r\u001b[38;2;90;86;224m> \u001b[0mgo build -o views .\r\n\u001b[?2004l\rclear\r\n./views\r\n\t\t\u001b[?2004h\u001b[38;2;90;86;224m> \u001b[0mclear\r\n\u001b[?2004l\r\u001b[H\u001b[2J\u001b[3J\u001b[?2004h\u001b[38;2;90;86;224m> \u001b[0m./views\r\n\u001b[?2004l\r\u001b]11;?\u001b\\\u001b[6n\u001b[?25l\u001b[?2004h",
+  "steps": [
+    {
+      "n": 100,
+      "row": 3,
+      "col": 5,
+      "screen": "> go build -o views .\nclear\n./vi\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+    },
+    {
+      "n": 106,
+      "row": 4,
+      "col": 9,
+      "screen": "> go build -o views .\nclear\n./views\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+    },
+    {
+      "n": 240,
+      "row": 2,
+      "col": 1,
+      "screen": "> ./views\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n"
+    }
+  ]
+}

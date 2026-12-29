@@ -13,6 +13,7 @@ VHS-RS 是独立实现的 Rust 项目。命令名、Tape 语法和终端行为�
 | `assets/showcase.gif` | 在 Linux 上用本项目运行 [showcase.tape](examples/showcase.tape) 生成 | [本项目 MIT 文本](LICENSE) |
 | `docs/glyph-comparison.png` | 用相同测试输入分别运行 VHS v2.0.1 和两版 VHS-RS，截取各自生成的 PNG 并标注测量值 | [上游 MIT 文本](licenses/VHS-MIT.txt) 与 [本项目 MIT 文本](LICENSE) |
 | `tests/fixtures/realtime.json` | 运行 [VHS 的 realtime.tape](https://github.com/charmbracelet/vhs/blob/v2.0.1/examples/bubbletea/realtime.tape) 时捕获的终端输出和参考结果，使用 [Bubble Tea v1.3.4 的 realtime 示例](https://github.com/charmbracelet/bubbletea/tree/v1.3.4/examples/realtime) | [VHS MIT 文本](licenses/VHS-MIT.txt) 和 [Bubble Tea MIT 文本](licenses/Bubble-Tea-MIT.txt) |
+| `tests/fixtures/composable-views.json` | [VHS 的 composable-views.tape](https://github.com/charmbracelet/vhs/blob/v2.0.1/examples/bubbletea/composable-views.tape) 启动 [Bubble Tea 示例](https://github.com/charmbracelet/bubbletea/tree/v1.3.4/examples/composable-views) 时捕获的前 240 字节及参考屏幕和应答 | [VHS MIT 文本](licenses/VHS-MIT.txt) 和 [Bubble Tea MIT 文本](licenses/Bubble-Tea-MIT.txt) |
 | `docs/nested-0.1.1.png`、`docs/nested-0.1.2.png` | 用同一外层录制器分别记录两个版本的本地录制进度，配色对照 [VHS 的命令高亮](https://github.com/charmbracelet/vhs/blob/v2.0.1/syntax.go) | [VHS MIT 文本](licenses/VHS-MIT.txt) 与 [本项目 MIT 文本](LICENSE) |
 
 主题文件 SHA-256 为 `a876676821391669c3074c1c6b2513e43f85d8e353366c1fb52e42e1fbdf20d0`。字体文件 SHA-256 为 `54bf827eb99404e8f430c330ad30f063334f637eba0109b6a18d4f566a8e9dd8`。
