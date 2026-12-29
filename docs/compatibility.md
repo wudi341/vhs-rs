@@ -70,6 +70,25 @@ cargo test --locked --bin vhs captured_tui_redraws -- --ignored
 
 每份输入分别按 1 字节、7 字节和 4,096 字节分块重放。比较每个指定字节偏移处的全部可见行和光标坐标，并校验全程终端应答。这个测试不启动录制中的应用，也不会把捕获的字节作为 Shell 命令执行。
 
+### JQP 的第一个字符
+
+在一次有额外转码负载的录制中，JQP 显示的查询少了开头的 `[`，剩余 49 个字符向左移了一格。保存提示仍然出现。仅凭成片不能判断按键是否送达。为此另做了[24 次对照](jqp-readiness-0.1.2.csv)，使用 JQP v0.9.0 和同一份缓存的 30 条商品数据。
+
+| 运行方式 | `Loading...` 出现时发送首字符 | 显示 `"products"` 后发送首字符 |
+| --- | --- | --- |
+| Go VHS v2.0.1 | 3 次语法错误 | 3 次成功 |
+| Rust `2919574` | 3 次语法错误 | 3 次成功 |
+| Rust `38592bd` | 3 次语法错误 | 3 次成功 |
+| 独立伪终端，直接驱动 JQP | 3 次语法错误 | 3 次成功 |
+
+每轮只改变首字符的发送条件。其余 49 个字符和回车都在数据出现后发送。用 strace 跟踪伪终端写入与 JQP 对 `/dev/tty` 的读取。24 次读写都包含相同的 51 字节，摘要一致。`first_read_relative_ms` 以伪终端读到 JSON 中的 `"products"` 为零点，负数表示应用更早读到了 `[`。这些跟踪用于确定顺序，不用于衡量性能。
+
+JQP 的[状态切换](https://github.com/noahgorstein/jqp/blob/v0.9.0/tui/bubbles/jqplayground/update.go#L80-L82)与[按状态分发输入](https://github.com/noahgorstein/jqp/blob/v0.9.0/tui/bubbles/jqplayground/update.go#L297-L320)解释了为什么会出现这种现象。加载期间输入交给数据面板，进入查询状态后才交给输入框。对照实验可以重现相同表现。异常 GIF 没有逐键跟踪，无法确定那次输入的确切到达时间。
+
+录制同类脚本时，可以在启动 JQP 后、第一次 `Type` 查询之前插入 `Wait+Screen@10s /"products"/`。应选择数据中实际存在且不会匹配启动命令的标记。上游自动化对照使用一个 Bash 程序模拟加载和就绪两个界面，在就绪后直接核对查询的全部 51 字节。
+
+### Windows 验证范围
+
 Windows x64 版和 Go 参考程序在 Wine 10 下都接受 108 份语法有效的脚本，均拒绝 `errors/parser.tape`。`errors/require.tape` 和 `errors/dimensions.tape` 在录制阶段才会失败。两个 Rust 版本和 Go 的 `new` 与 `validate` 各重复三轮，18 次调用都成功。生成的模板有差别。Go 指定 Bash 并检查 `echo`，Rust 的[简版模板](../examples/demo.tape)使用平台默认 Shell。Wine 下的命令行测试没有覆盖原生 Windows 的伪终端录制。
 
 对 `9749082` 的 Windows x64 交叉构建又检查了全部 109 个脚本的校验结果、模板、主题、手册和补全。同一提交的 Windows 优化测试程序在 Wine 10 下通过 66 个单元测试。用缺少已知 Shell 的空终端路径测试窗口、边距和光标，440×260 截图与 Linux 构建完全相同。两层 PNG 与 GIF 均能解码。这个实验不涉及 Shell 输入。

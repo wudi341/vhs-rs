@@ -423,13 +423,15 @@ printf '\nPROBE-DONE\n'
 /// TUI's scheduler, random number generator, or animation phase.
 #[cfg(unix)]
 #[test]
-#[ignore = "set VHS_REFERENCE_BIN to v2.0.1 and install Bash, stty and FFmpeg"]
+#[ignore = "set VHS_REFERENCE_BIN to v2.0.1 and install Bash, stty, dd and FFmpeg"]
 fn compare_tui_redraws_at_application_checkpoints() {
     let reference = PathBuf::from(std::env::var_os("VHS_REFERENCE_BIN").unwrap())
         .canonicalize()
         .unwrap();
     // A PTY read can end just after MAIN. Complete each redraw before the
     // first visible snapshot, even when the heading arrives on its own.
+    // Like JQP, the last panel accepts its query only after displaying data.
+    // Synchronize using a separate key instead of a timed startup delay.
     let tape = r#"Output screen.txt
 Set Shell bash Set Rows 8 Set Columns 36 Set TypingSpeed 0ms
 Hide Type "exec bash redraw.sh" Enter
@@ -441,6 +443,11 @@ Show Sleep 120ms
 Hide Type "b" Wait+Screen@5s /(?m)^SCROLLED$/
 Show Sleep 120ms
 Hide Type "c" Wait+Screen@5s /(?m)^RETURNED$/
+Show Sleep 120ms
+Hide Type "j" Wait+Screen@5s /(?m)^Loading[.][.][.]$/
+Type "!" Wait+Screen@5s /"products"/
+Type@0ms '[ .products[] | select(.category=="smartphones") ]' Enter
+Wait+Screen@5s /(?m)^SUBMITTED$/
 Show Sleep 120ms"#;
     let app = r#"set -eu
 stty raw -echo
@@ -453,6 +460,13 @@ read -rn1
 printf '\033[2;4H\033[M!\033[3;8H\033[L@\033[8;1HSCROLLED'
 read -rn1
 printf '\033[?1049l\033[8;1HRETURNED'
+read -rn1
+printf '\033[2J\033[HLoading...'
+read -rn1
+test "$REPLY" = '!'
+printf '\033[2J\033[H{"products":[]}'
+dd bs=1 count=51 of=query.bin 2>/dev/null
+printf '\r\nSUBMITTED'
 read -rn1
 "#;
     let capture = |exe: &Path| {
@@ -473,13 +487,18 @@ read -rn1
             "{exe:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+        assert_eq!(
+            fs::read(dir.path().join("query.bin")).unwrap(),
+            b"[ .products[] | select(.category==\"smartphones\") ]\r"
+        );
         fs::read_to_string(dir.path().join("screen.txt")).unwrap()
     };
     let expected = capture(&reference);
-    assert_eq!(expected.matches(&"─".repeat(80)).count(), 8);
+    assert_eq!(expected.matches(&"─".repeat(80)).count(), 10);
     assert!(expected.starts_with("MAIN\nstart   end\n"));
     assert!(expected.contains("SCROLLED"));
     assert!(expected.contains("RETURNED"));
+    assert!(expected.contains("{\"products\":[]}\nSUBMITTED"));
     assert_eq!(capture(Path::new(env!("CARGO_BIN_EXE_vhs"))), expected);
 }
 
