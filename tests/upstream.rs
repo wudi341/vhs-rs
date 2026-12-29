@@ -330,3 +330,62 @@ printf '\nPROBE-DONE\n'
     assert!(expected.contains("rgb:aaaa/bbbb/cccc\x1b\\"));
     assert_eq!(read(Path::new(env!("CARGO_BIN_EXE_vhs"))), expected);
 }
+
+/// Give both implementations the same redraws, independently of a specific
+/// TUI's scheduler, random number generator, or animation phase.
+#[cfg(unix)]
+#[test]
+#[ignore = "set VHS_REFERENCE_BIN to v2.0.1 and install Bash, stty and FFmpeg"]
+fn compare_tui_redraws_at_application_checkpoints() {
+    let reference = PathBuf::from(std::env::var_os("VHS_REFERENCE_BIN").unwrap())
+        .canonicalize()
+        .unwrap();
+    let tape = r#"Output screen.txt
+Set Shell bash Set Rows 8 Set Columns 36 Set TypingSpeed 0ms
+Hide Type "exec bash redraw.sh" Enter
+Wait+Screen@5s /(?m)^MAIN$/
+Show Sleep 120ms
+Hide Type "a" Wait+Screen@5s /(?m)^PANEL$/
+Show Sleep 120ms
+Hide Type "b" Wait+Screen@5s /(?m)^SCROLLED$/
+Show Sleep 120ms
+Hide Type "c" Wait+Screen@5s /(?m)^RETURNED$/
+Show Sleep 120ms"#;
+    let app = r#"set -eu
+stty raw -echo
+printf '\033cMAIN\r\nstart\033[3g\033[?5W\tend\033[2;7r'
+read -rn1
+printf '\033[?1049h\033[?25l\033[H\033[2JA\r\nB\r\nC\r\nD\033[2;4r\033[8;1HPANEL'
+read -rn1
+printf '\033[2;4H\033[M!\033[3;8H\033[L@\033[8;1HSCROLLED'
+read -rn1
+printf '\033[?1049l\033[8;1HRETURNED'
+read -rn1
+"#;
+    let capture = |exe: &Path| {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("redraw.sh"), app).unwrap();
+        fs::write(dir.path().join("demo.tape"), tape).unwrap();
+        let output = Command::new(exe)
+            .args(["-q", "demo.tape"])
+            .current_dir(dir.path())
+            .env("HOME", dir.path())
+            .env("TMPDIR", dir.path())
+            .env("VHS_PUBLISH", "false")
+            .env_remove("PROMPT_COMMAND")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{exe:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        fs::read_to_string(dir.path().join("screen.txt")).unwrap()
+    };
+    let expected = capture(&reference);
+    assert_eq!(expected.matches(&"─".repeat(80)).count(), 8);
+    assert!(expected.contains("start   end"));
+    assert!(expected.contains("SCROLLED"));
+    assert!(expected.contains("RETURNED"));
+    assert_eq!(capture(Path::new(env!("CARGO_BIN_EXE_vhs"))), expected);
+}

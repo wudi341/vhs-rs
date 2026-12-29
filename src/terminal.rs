@@ -1,6 +1,7 @@
 //! The terminal has a single owner. PTY bytes, key presses and frame sampling
 //! are ordered by the recorder, so a screenshot never races the next action.
 mod extensions;
+mod margins;
 mod palette;
 pub use extensions::OVERLINE;
 
@@ -317,6 +318,104 @@ mod tests {
             .unwrap();
         assert!(blink.cursor.is_none());
         assert!(Arc::ptr_eq(&frame.rows[0], &blink.rows[0]));
+    }
+
+    #[test]
+    fn redraws_are_independent_of_pty_packet_boundaries() {
+        // Small versions of the operations used by JQP, Glow and IRB.
+        // Cases include cuts between the last digit and the CSI final byte.
+        let cases = [
+            ("ab\tC\r\nx\t", "ab      C\nx\n", "\x1b[2;9R"),
+            ("\x1b[3g\x1b[?5Wab\tC", "ab      C\n\n", "\x1b[1;10R"),
+            ("\x1b[3gabc\t\x1b[Z!", "!bc\n\n", "\x1b[1;2R"),
+            ("中\x1b[D\x1b[X", "\n\n", "\x1b[1;2R"),
+            (
+                "1234567890\x1b7\x1b[3;3H\x1b8!",
+                "123456789!\n\n",
+                "\x1b[1;10R",
+            ),
+            ("abc\x1b[sdef\x1b[u!", "abcdef!\n\n", "\x1b[1;8R"),
+            ("abc\x1b[sdef\x1b8!", "abc!ef\n\n", "\x1b[1;5R"),
+            ("a\r\nb\r\nc\x1b[2;4H\x1b[0L!", "a\nb  !\nc", "\x1b[2;5R"),
+            ("a\r\nb\r\nc\x1b[2;4H\x1b[L!", "a\n!\nb", "\x1b[2;2R"),
+            (
+                "a\r\nb\r\nc\x1b[2;3r\x1b[2;4H\x1b[M!",
+                "a\nc\n!",
+                "\x1b[3;2R",
+            ),
+            (
+                "a\r\nb\r\nc\x1b[2;3r\x1b[3;2H\x1b[33A!",
+                "a\nb!\nc",
+                "\x1b[2;3R",
+            ),
+            (
+                "a\x1b[2;3r\x1b[2;4H\x1b[?6h\x1b[3G!",
+                "a\n  !\n",
+                "\x1b[2;4R",
+            ),
+        ];
+        for (input, screen, pos) in cases {
+            let input = format!("{input}\x1b[6n");
+            for n in [1, 2, 3, 7, input.len()] {
+                let mut t = term();
+                let replies: String = input.as_bytes().chunks(n).map(|b| t.feed(b)).collect();
+                assert_eq!(replies, pos, "{input:?}, chunk {n}");
+                assert_eq!(t.screen(), screen, "{input:?}, chunk {n}");
+            }
+        }
+    }
+
+    #[test]
+    fn scrolling_margins_are_local_to_each_screen() {
+        let mut t = term();
+        t.feed(b"a\r\nb\r\nc\x1b[2;3r\x1b[?1049hA\r\nB\r\nC\x1b[S");
+        assert_eq!(t.screen(), "B\nC\n");
+        t.feed(b"\x1b[1;2r\x1b[?1049l\x1b[S");
+        assert_eq!(t.screen(), "a\nc\n");
+        assert_eq!(t.feed(b"\x1bP$qr\x1b\\"), "\x1bP1$r2;3r\x1b\\");
+        // Position C below the alternate scroll region without a line feed
+        // that would itself scroll the region.
+        t.feed(b"\x1b[?1049hA\r\nB\x1b[3;1HC\x1b[S");
+        assert_eq!(t.screen(), "B\n\nC");
+    }
+
+    #[test]
+    fn rectangular_scroll_preserves_side_columns_and_clamps_edits() {
+        let mut t = term();
+        t.feed(b"1-aaa-x\r\n2-bbb-y\r\n3-ccc-z\x1b[?69h\x1b[3;5s\x1b[?6h");
+        assert_eq!(t.feed(b"\x1b[6n\x1b[H\x1b[6n"), "\x1b[1;1R\x1b[1;3R");
+        t.feed(b"\x1b[S");
+        assert_eq!(t.screen(), "1-bbb-x\n2-ccc-y\n3-   -z");
+        t.feed(b"\x1b[T\x1b[2;2H\x1b[99P\x1b[3;1H\x1b[@");
+        assert_eq!(t.screen(), "1-   -x\n2-b  -y\n3- cc-z");
+        assert_eq!(
+            t.feed(b"\x1b[999C\x1b[6n\x1b[999D\x1b[6n"),
+            "\x1b[3;5R\x1b[3;3R"
+        );
+    }
+
+    #[test]
+    fn cursor_appearance_survives_screen_switches_and_restores() {
+        for (save, restore) in [
+            ("\x1b7", "\x1b8"),
+            ("\x1b[?1047h", "\x1b[?1047l"),
+            ("\x1b[?1048h", "\x1b[?1048l"),
+            ("\x1b[?1049h", "\x1b[?1049l"),
+        ] {
+            let mut t = term();
+            t.feed(b"abc\x1b[6 q");
+            t.feed(format!("{save}\x1b[?25l\x1b[3 qx").as_bytes());
+            assert!(t.cursor(Instant::now()).is_none());
+            t.feed(restore.as_bytes());
+            assert_eq!(
+                t.feed(b"\x1bP$q q\x1b\\\x1b[6n"),
+                "\x1bP1$r6 q\x1b\\\x1b[1;4R"
+            );
+            assert_eq!(t.cursor(Instant::now()).unwrap().shape, CursorShape::Beam);
+        }
+        let mut t = term();
+        t.feed(b"abc\x1b7def\x1b[?1047h\x1b[?1047l\x1b8!");
+        assert_eq!(t.screen(), "abc!ef\n\n");
     }
 
     #[test]

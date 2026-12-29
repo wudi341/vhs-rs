@@ -4,15 +4,20 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use alacritty_terminal::event::VoidListener;
+use alacritty_terminal::grid::Cursor;
 use alacritty_terminal::index::Column;
-use alacritty_terminal::term::{Term, TermMode, cell::Flags};
+use alacritty_terminal::term::{
+    Term, TermMode,
+    cell::{Cell, Flags},
+};
 use alacritty_terminal::vte::{
     Params, Parser, Perform,
-    ansi::{CursorShape, Handler},
+    ansi::{CursorShape, CursorStyle, Handler, NamedPrivateMode},
 };
 use swash::text::Codepoint;
 
 use super::Processor;
+use super::margins::Margins;
 use super::palette::Palette;
 use crate::{layout::Layout, theme::Theme};
 
@@ -24,8 +29,39 @@ pub const OVERLINE: Flags = Flags::from_bits_retain(1 << 15);
 pub(super) struct Extensions {
     parser: Parser,
     listener: Listener,
-    region: [Option<(u16, u16)>; 2],
+    region: [Option<Margins>; 2],
+    primary_saved: Option<Cursor<Cell>>,
+    primary_appearance: Appearance,
+    saved_appearance: [Appearance; 2],
+    previous_byte: u8,
     partial: Vec<u8>,
+}
+
+// CVT includes visibility and DECSCUSR in the saved cursor. Alacritty
+// keeps both separate from the per-grid cursor containing the pen and point.
+#[derive(Clone, Copy, Default)]
+struct Appearance {
+    style: Option<CursorStyle>,
+    hidden: bool,
+}
+
+impl Appearance {
+    fn capture(term: &Term<VoidListener>) -> Self {
+        Self {
+            style: Some(term.cursor_style()),
+            hidden: !term.mode().contains(TermMode::SHOW_CURSOR),
+        }
+    }
+
+    fn restore(self, term: &mut Term<VoidListener>) {
+        term.set_cursor_style(self.style);
+        let mode = NamedPrivateMode::ShowCursor.into();
+        if self.hidden {
+            term.unset_private_mode(mode);
+        } else {
+            term.set_private_mode(mode);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -46,12 +82,20 @@ enum Request {
     ModeReport(bool, u16),
     PrivateModes(Vec<u16>, bool),
     Status(Vec<u8>),
-    Region(u16, u16),
+    Grid(char, u16, u16),
+    Save,
+    Restore,
     Reset,
     Overline(bool),
 }
 
 impl Perform for Listener {
+    fn execute(&mut self, byte: u8) {
+        if matches!(byte, b'\t' | b'\r') {
+            self.request = Some(Request::Grid(char::from(byte), 1, 0));
+        }
+    }
+
     fn print(&mut self, c: char) {
         if !c.is_ascii() {
             self.printed = Some(c);
@@ -59,9 +103,16 @@ impl Perform for Listener {
     }
 
     fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
-        if !ignore && intermediates.is_empty() && byte == b'c' {
-            self.modes.clear();
-            self.request = Some(Request::Reset);
+        if !ignore && intermediates.is_empty() {
+            match byte {
+                b'c' => {
+                    self.modes.clear();
+                    self.request = Some(Request::Reset);
+                }
+                b'7' => self.request = Some(Request::Save),
+                b'8' => self.request = Some(Request::Restore),
+                _ => {}
+            }
         }
     }
 
@@ -97,7 +148,7 @@ impl Perform for Listener {
                 for param in items {
                     let n = param[0];
                     self.modes.insert((private, n), enable);
-                    if private && matches!(n, 12 | 1047..=1049 | 2048) {
+                    if private && matches!(n, 6 | 7 | 12 | 1047..=1049 | 2048) {
                         extra.push(n);
                     }
                 }
@@ -105,10 +156,37 @@ impl Perform for Listener {
                     self.request = Some(Request::PrivateModes(extra, enable));
                 }
             }
-            ('r', []) => {
-                let top = items.next().map_or(1, |p| p[0].max(1));
-                let bottom = items.next().map_or(0, |p| p[0]);
-                self.request = Some(Request::Region(top, bottom));
+            ('W', b"?") if first == 5 && params.len() == 1 => {
+                self.request = Some(Request::Grid('W', 5, 0));
+            }
+            ('s', []) if self.modes.get(&(true, 69)) == Some(&true) => {
+                self.request = Some(Request::Grid('s', first, items.nth(1).map_or(0, |p| p[0])));
+            }
+            ('s', []) => self.request = Some(Request::Save),
+            (
+                'A'..='I'
+                | '@'
+                | 'L'
+                | 'M'
+                | 'P'
+                | 'S'
+                | 'T'
+                | 'X'
+                | 'Z'
+                | '`'
+                | 'a'
+                | 'd'
+                | 'e'
+                | 'f'
+                | 'r'
+                | 'u',
+                [],
+            ) => {
+                self.request = Some(Request::Grid(
+                    action,
+                    first,
+                    items.nth(1).map_or(0, |p| p[0]),
+                ));
             }
             ('m', []) => {
                 while let Some(param) = items.next() {
@@ -160,6 +238,7 @@ impl Perform for Listener {
 impl Extensions {
     pub(super) fn resized(&mut self, layout: Layout) -> String {
         self.region = [None; 2];
+        self.primary_saved = None;
         if self.listener.modes.get(&(true, 2048)) == Some(&true) {
             resize_report(layout)
         } else {
@@ -186,9 +265,13 @@ impl Extensions {
         }
         while !input.is_empty() {
             if input[0].is_ascii() {
+                // vte dispatches a whole run of plain text before checking
+                // terminated(). End the run on HT and CR so the backend
+                // sees a cursor change before any following printable bytes.
                 let stop = input
                     .iter()
-                    .position(|b| !b.is_ascii())
+                    .position(|b| !b.is_ascii() || matches!(b, b'\t' | b'\r'))
+                    .map(|i| i + usize::from(input[i].is_ascii()))
                     .unwrap_or(input.len());
                 // Split at control sequences without rescanning the remaining
                 // ASCII run for every cursor movement in a TUI redraw.
@@ -245,18 +328,36 @@ impl Extensions {
         layout: Layout,
         replies: &mut String,
     ) {
+        let previous = self.previous_byte;
+        self.previous_byte = bytes[bytes.len() - 1];
         let Some(request) = self.listener.request.take() else {
             processor.advance(term, bytes);
             return;
         };
-        // For these two commands we also need the state immediately before
-        // the final byte triggers the terminal backend's own handler.
-        let split = matches!(request, Request::Palette(_) | Request::PrivateModes(..));
+        // Stop just before the backend dispatches a command we handle, even
+        // if the sequence began in an earlier PTY read.
+        let split = matches!(
+            request,
+            Request::Palette(_) | Request::PrivateModes(..) | Request::Grid(..)
+        );
         let (first, last) = bytes.split_at(bytes.len() - usize::from(split));
         processor.advance(term, first);
         let alt = term.mode().contains(TermMode::ALT_SCREEN);
         let index = usize::from(alt);
         match request {
+            Request::Grid(op, n, m) => {
+                if !op.is_ascii_control() {
+                    // Cancel just this CSI in the backend. The observer has
+                    // already decoded it and will apply it exactly once.
+                    processor.advance(term, b"\x18");
+                }
+                // vte represents both omitted counts and explicit zero as 0.
+                let omitted = first.last().copied().unwrap_or(previous) == b'[';
+                let count = if omitted { 1 } else { usize::from(n) };
+                self.region[index]
+                    .get_or_insert_with(|| Margins::full(layout))
+                    .apply(term, layout, op, count, usize::from(m));
+            }
             Request::Reply(s) => replies.push_str(s),
             Request::Position(private) => {
                 let pos = term.grid().cursor.point;
@@ -299,42 +400,73 @@ impl Extensions {
                 ops.apply(previous, term, theme, replies);
             }
             Request::PrivateModes(modes, enable) => {
-                let style = term.cursor_style();
+                let appearance = Appearance::capture(term);
+                let point = term.grid().cursor.point;
+                let wrapping = term.mode().contains(TermMode::LINE_WRAP);
                 processor.advance(term, last);
                 for n in modes {
                     match n {
+                        // In CVT, changing origin mode does not home the cursor.
+                        6 => term.grid_mut().cursor.point = point,
+                        7 if enable && !wrapping => term.grid_mut().cursor.input_needs_wrap = false,
                         // DEC mode 12 is tracked independently from DECSCUSR.
-                        12 => term.set_cursor_style(Some(style)),
+                        12 => term.set_cursor_style(appearance.style),
                         1047 if enable != term.mode().contains(TermMode::ALT_SCREEN) => {
-                            term.swap_alt();
                             if enable {
-                                term.goto(0, 0);
+                                // 1047 switches screens without overwriting DECSC.
+                                self.primary_saved = Some(term.grid().saved_cursor.clone());
                             }
+                            term.swap_alt();
                         }
-                        1048 if enable => term.save_cursor_position(),
-                        1048 => term.restore_cursor_position(),
-                        1049 if enable && !alt => term.goto(0, 0),
+                        1048 if enable => {
+                            term.save_cursor_position();
+                            self.saved_appearance[index] = appearance;
+                        }
+                        1048 => {
+                            term.restore_cursor_position();
+                            self.saved_appearance[index].restore(term);
+                        }
+                        1049 if enable => self.saved_appearance[index] = appearance,
                         2048 if enable => replies.push_str(&resize_report(layout)),
                         _ => {}
                     }
                 }
+                let active = term.mode().contains(TermMode::ALT_SCREEN);
+                if active != alt {
+                    self.region[usize::from(active)]
+                        .unwrap_or_else(|| Margins::full(layout))
+                        .restore(term);
+                    if active {
+                        self.primary_appearance = appearance;
+                        let cursor = &mut term.grid_mut().cursor;
+                        cursor.point = Default::default();
+                        cursor.input_needs_wrap = false;
+                    } else {
+                        self.primary_appearance.restore(term);
+                        if let Some(saved) = self.primary_saved.take() {
+                            term.grid_mut().saved_cursor = saved;
+                        }
+                    }
+                }
             }
             Request::Overline(on) => term.grid_mut().cursor.template.flags.set(OVERLINE, on),
-            Request::Reset => self.region = [None; 2],
-            Request::Region(top, bottom) => {
-                let bottom = if bottom == 0 || bottom > layout.rows {
-                    layout.rows
-                } else {
-                    bottom
-                };
-                if top < bottom {
-                    self.region[index] = Some((top, bottom));
-                }
+            Request::Save => self.saved_appearance[index] = Appearance::capture(term),
+            Request::Restore => {
+                self.saved_appearance[index].restore(term);
+                term.grid_mut().cursor.input_needs_wrap = false;
+            }
+            Request::Reset => {
+                self.region = [None; 2];
+                self.primary_saved = None;
+                self.saved_appearance = [Appearance::default(); 2];
+                self.primary_appearance = Appearance::default();
             }
             Request::Status(data) => {
                 let value = match data.as_slice() {
                     b"r" => {
-                        let (top, bottom) = self.region[index].unwrap_or((1, layout.rows));
+                        let (top, bottom) = self.region[index]
+                            .unwrap_or_else(|| Margins::full(layout))
+                            .rows();
                         format!("1$r{top};{bottom}r")
                     }
                     b"m" => "1$r0m".into(),
