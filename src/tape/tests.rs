@@ -39,6 +39,25 @@ fn bare_home_is_a_string_unless_a_keypress_is_explicit() {
 }
 
 #[test]
+fn typing_speed_accepts_seconds_and_milliseconds_only() {
+    for value in ["40m", "0 m", ".1m", "\"0\"m", "1minute"] {
+        let script = format!("Type 'before' Set TypingSpeed {value} Type 'after'");
+        assert!(parse_str(&script).is_err(), "{script}");
+    }
+    for value in ["40ms", "40 ms", ".04", ".04s", "\"0.04\"s"] {
+        let commands = parse_str(&format!("Set TypingSpeed {value}")).unwrap();
+        assert!(
+            matches!(commands[0].op, Op::Set(Setting::TypingSpeed(t)) if t == Duration::from_millis(40))
+        );
+    }
+    let commands = parse_str("Set WaitTimeout 1m Sleep 2m Type@.5m x Left@1m").unwrap();
+    assert!(matches!(commands[0].op, Op::Set(Setting::WaitTimeout(t)) if t.as_secs() == 60));
+    assert!(matches!(commands[1].op, Op::Sleep(t) if t.as_secs() == 120));
+    assert!(matches!(commands[2].op, Op::Type(_, Some(t)) if t.as_secs() == 30));
+    assert!(matches!(commands[3].op, Op::Press(_, _, Some(t), _) if t.as_secs() == 60));
+}
+
+#[test]
 fn quoted_set_values_keep_numeric_checks_and_progress_text() {
     let commands = parse_str(
         r#"Set Width "640" Set Height '300' Set TypingSpeed `.025`

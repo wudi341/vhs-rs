@@ -431,7 +431,7 @@ fn count(l: &mut Lexer<'_>) -> Result<u32> {
 }
 
 fn duration(l: &mut Lexer<'_>) -> Result<Duration> {
-    parse_duration(l.number()?, l.time_unit()?)
+    parse_duration(l.number()?, l.time_unit(true)?)
 }
 
 fn parse_duration(raw: &str, unit: f64) -> Result<Duration> {
@@ -524,7 +524,9 @@ fn setting(l: &mut Lexer<'_>) -> Result<Setting> {
         }),
         "BorderRadius" => BorderRadius(integer(l, 0, 65535)?),
         "CursorBlink" => CursorBlink(l.word().parse().context("expected boolean value")?),
-        "TypingSpeed" => TypingSpeed(parse_duration(l.setting_number()?, l.time_unit()?)?),
+        // VHS parses this setting separately from Sleep, Wait and @time.
+        // A truncated "40ms" must not turn into a 40-minute delay per key.
+        "TypingSpeed" => TypingSpeed(parse_duration(l.setting_number()?, l.time_unit(false)?)?),
         "WaitTimeout" => WaitTimeout(duration(l)?),
         "WaitPattern" => WaitPattern(pattern(l)?),
         "Theme" => Theme(l.theme()?.into()),

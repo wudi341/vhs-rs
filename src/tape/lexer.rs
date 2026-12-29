@@ -169,15 +169,20 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    pub fn time_unit(&mut self) -> Result<f64> {
+    pub fn time_unit(&mut self, allow_minutes: bool) -> Result<f64> {
         let mut look = *self;
         let unit = look.word();
         let scale = match unit {
             "ms" => 0.001,
             "s" => 1.0,
-            "m" => 60.0,
-            _ if self.rest().starts_with(|c: char| c.is_ascii_lowercase()) => {
-                bail!("invalid duration unit {unit:?} (expected ms, s or m)")
+            "m" if allow_minutes => 60.0,
+            _ if unit == "m" || self.rest().starts_with(|c: char| c.is_ascii_lowercase()) => {
+                let expected = if allow_minutes {
+                    "ms, s or m"
+                } else {
+                    "ms or s"
+                };
+                bail!("invalid duration unit {unit:?} (expected {expected})")
             }
             _ => return Ok(1.0),
         };

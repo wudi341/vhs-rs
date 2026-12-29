@@ -110,7 +110,8 @@ SETTINGS
     Set LoopOffset 0%             Rotate the sequence by a percentage.
                                   Exported PNGs start at the first remaining
                                   sample number after rotation.
-    Set TypingSpeed 50ms          Default key delay.
+    Set TypingSpeed 50ms          Default key delay in ms or s. A bare
+                                  number means seconds. Minutes are invalid.
     Set WaitTimeout 15s           Default timeout for Wait. A zero value
                                   checks only the current screen.
     Set WaitPattern />$/          Default regular expression.
