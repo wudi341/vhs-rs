@@ -256,8 +256,17 @@ fn loop_offset_preserves_original_frame_numbers_across_both_layers() {
         &dir,
         &["-q"],
         "Output frames/ Set Framerate 20 Set LoopOffset 30% Set Width 320 Set Height 120
-         Set Padding 5 Set CursorBlink false Type abc Sleep 420ms",
+         Set Padding 5 Set CursorBlink false
+         Type@1ms a Sleep 60ms Screenshot early.png
+         Type@1ms bc Sleep 420ms Screenshot late.png",
     ));
+    // Loop rotation can move the original screenshot frame outside the
+    // exported range. Both screenshots must still exist at their own times.
+    let early = dir.path().join("early.png");
+    let late = dir.path().join("late.png");
+    assert_eq!(png_size(&early), (320, 120));
+    assert_eq!(png_size(&late), (320, 120));
+    assert_ne!(fs::read(early).unwrap(), fs::read(late).unwrap());
     let frames = dir.path().join("frames");
     let files = fs::read_dir(&frames).unwrap().count();
     assert!(files >= 8 && files.is_multiple_of(2));
