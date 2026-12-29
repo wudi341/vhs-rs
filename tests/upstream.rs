@@ -318,22 +318,28 @@ fn compare_terminal_replies_from_a_raw_pty() {
         .canonicalize()
         .unwrap();
     let tape = r#"Output screen.txt
-Set Shell bash Set Rows 8 Set Columns 32 Set TypingSpeed 10ms
+Set Shell bash Set TypingSpeed 10ms
+Set FontFamily "DejaVu Sans Mono"
 Type "bash probe.sh" Enter
 Wait+Screen@6s /(?m)^PROBE-DONE$/
 Sleep 100ms"#;
     let probe = r#"set -eu
 stty raw -echo min 0 time 10
-printf '\033[c\033[>c\033[3;5H\033[?6n\033[18t\033[?2048h\033[?2048l'
+printf '\033[c\033[>c\033[3;5H\033[?6n\033[18t\033[14t\033[?2048h\033[?2048l'
 printf '\033]4;1;?;1;#abc;1;?\007\033]104;1\007\033]11;?\033\\'
 dd bs=1024 of=replies.bin 2>/dev/null
 stty sane
+stty size >> replies.bin
 printf '\nPROBE-DONE\n'
 "#;
-    let read = |exe: &Path| {
+    let read = |exe: &Path, settings: &str| {
         let temp = tempfile::tempdir().unwrap();
         fs::write(temp.path().join("probe.sh"), probe).unwrap();
-        fs::write(temp.path().join("probe.tape"), tape).unwrap();
+        fs::write(
+            temp.path().join("probe.tape"),
+            format!("{settings}\n{tape}"),
+        )
+        .unwrap();
         let result = Command::new(exe)
             .current_dir(temp.path())
             .env("HOME", temp.path())
@@ -351,10 +357,25 @@ printf '\nPROBE-DONE\n'
         );
         fs::read_to_string(temp.path().join("replies.bin")).unwrap()
     };
-    let expected = read(&reference);
-    assert!(expected.contains("\x1b[?3;5R\x1b[8;8;32t"));
-    assert!(expected.contains("rgb:aaaa/bbbb/cccc\x1b\\"));
-    assert_eq!(read(Path::new(env!("CARGO_BIN_EXE_vhs"))), expected);
+    for (settings, reports, kernel) in [
+        ("Set Rows 8 Set Columns 32", "\x1b[8;8;32t", "8 32\n"),
+        // Rounding the viewport up to an even number of pixels admits
+        // an extra cell on both axes with DejaVu Sans Mono at 20px.
+        (
+            "Set Rows 6 Set Columns 30 Set FontSize 20",
+            "\x1b[8;7;31t\x1b[4;168;403t",
+            "7 31\n",
+        ),
+    ] {
+        let expected = read(&reference, settings);
+        assert!(expected.contains(&format!("\x1b[?3;5R{reports}")));
+        assert!(expected.contains("rgb:aaaa/bbbb/cccc\x1b\\"));
+        assert!(expected.ends_with(kernel));
+        assert_eq!(
+            read(Path::new(env!("CARGO_BIN_EXE_vhs")), settings),
+            expected
+        );
+    }
 }
 
 /// Give both implementations the same redraws, independently of a specific

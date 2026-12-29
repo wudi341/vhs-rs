@@ -1,7 +1,7 @@
 //! Translate VHS pixel settings to the PTY grid, including the historical
 //! 5px insets and 15px scrollbar allowance.
 use alacritty_terminal::grid::Dimensions;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 
 use crate::config::Settings;
 
@@ -52,7 +52,7 @@ impl Layout {
         let x = width.saturating_sub(2 * inset);
         let y = height.saturating_sub(2 * inset + bar);
         ensure!(
-            (x > 0 || s.columns.is_some()) && (y > 0 || s.rows.is_some()),
+            x > 0 && y > 0,
             "dimensions must exceed {} x {} to fit padding, margin and window bar",
             2 * inset,
             2 * inset + bar
@@ -61,26 +61,24 @@ impl Layout {
         if s.columns.is_some() || s.rows.is_some() {
             // VHS estimates a cell from a sufficiently large viewport, then
             // corrects the estimate. Both axes use the same probe scale.
-            let mut probe_w = x.max(1);
-            let mut probe_h = y.max(1);
-            for _ in 0..5 {
-                if fit(probe_w, cell.w, 25, 2) >= s.columns.unwrap_or(0)
-                    && fit(probe_h, cell.h, 10, 1) >= s.rows.unwrap_or(0)
-                {
-                    break;
-                }
-                probe_w *= 2;
-                probe_h *= 2;
-            }
+            let scale = [1, 2, 4, 8, 16, 32]
+                .into_iter()
+                .find(|&scale| {
+                    fit(x * scale, cell.w, 25, 2) >= s.columns.unwrap_or(0)
+                        && fit(y * scale, cell.h, 10, 1) >= s.rows.unwrap_or(0)
+                })
+                .context("could not fit requested grid after 6 attempts")?;
             if let Some(cols) = s.columns {
-                width = resolve(cols, probe_w, cell.w, 25, 2, 2 * inset)?;
+                width = resolve(cols, x * scale, cell.w, 25, 2, 2 * inset)?;
             }
             if let Some(rows) = s.rows {
-                height = resolve(rows, probe_h, cell.h, 10, 1, 2 * inset + bar)?;
+                height = resolve(rows, y * scale, cell.h, 10, 1, 2 * inset + bar)?;
             }
         }
-        let cols = s.columns.unwrap_or_else(|| fit(x, cell.w, 25, 2));
-        let rows = s.rows.unwrap_or_else(|| fit(y, cell.h, 10, 1));
+        // The encoder needs even dimensions. Rounding up one pixel can
+        // make room for an extra cell. VHS sizes the PTY after rounding.
+        let cols = fit(width - 2 * inset, cell.w, 25, 2);
+        let rows = fit(height - 2 * inset - bar, cell.h, 10, 1);
         // Reject impossible allocations before constructing a PTY or a canvas.
         ensure!(
             u64::from(width) * u64::from(height) <= 64 * 1024 * 1024,
@@ -131,24 +129,34 @@ fn resolve(n: u32, probe: u32, cell: u32, extra: u32, min: u32, decoration: u32)
     for _ in 0..5 {
         let measured = fit(pixels.clamp(0, u32::MAX as i64) as u32, cell, extra, min);
         if measured == n {
-            break;
+            let total = (pixels + i64::from(decoration) + 1) & !1;
+            ensure!(
+                pixels > 0 && total <= 65535,
+                "requested grid exceeds the maximum image dimension"
+            );
+            return Ok(total as u32);
         }
         pixels += (estimated * (f64::from(n) - f64::from(measured))).round() as i64;
     }
-    if pixels <= 0 || pixels > 65535 || fit(pixels as u32, cell, extra, min) != n {
-        pixels = i64::from(n) * i64::from(cell) + i64::from(extra);
-    }
-    let total = (pixels + i64::from(decoration) + 1) & !1;
-    ensure!(
-        total <= 65535,
-        "requested grid exceeds the maximum image dimension"
-    );
-    Ok(total as u32)
+    bail!("could not resolve a viewport for the requested grid after 5 attempts")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cell(w: u32, h: u32) -> CellSize {
+        CellSize {
+            w,
+            h,
+            baseline: 18,
+            strike_y: 12,
+            left: 0,
+            top: 0,
+            stroke: 1,
+        }
+    }
+
     #[test]
     fn historical_dimensions() {
         assert_eq!(fit(1080, 13, 25, 2), 81);
@@ -158,20 +166,49 @@ mod tests {
             columns: Some(110),
             ..Settings::default()
         };
-        let layout = Layout::new(
-            &s,
-            CellSize {
-                w: 13,
-                h: 23,
-                baseline: 18,
-                strike_y: 12,
-                left: 0,
-                top: 0,
-                stroke: 1,
-            },
-        )
-        .unwrap();
+        let layout = Layout::new(&s, cell(13, 23)).unwrap();
         assert_eq!((layout.width, layout.height), (1582, 682));
         assert_eq!((layout.cols, layout.rows), (110, 24));
+    }
+
+    #[test]
+    fn grid_uses_the_final_even_canvas() {
+        let mut s = Settings {
+            rows: Some(19),
+            columns: Some(81),
+            padding: 8,
+            ..Settings::default()
+        };
+        let layout = Layout::new(&s, cell(10, 19)).unwrap();
+        assert_eq!((layout.width, layout.height), (860, 406));
+        assert_eq!((layout.cols, layout.rows), (81, 20));
+
+        // Doubling the probe for the height also changes the width estimate.
+        s.rows = Some(59);
+        let layout = Layout::new(&s, cell(10, 19)).unwrap();
+        assert_eq!((layout.width, layout.height), (856, 1166));
+        assert_eq!((layout.cols, layout.rows), (81, 60));
+
+        let s = Settings {
+            rows: Some(6),
+            columns: Some(30),
+            ..Settings::default()
+        };
+        let layout = Layout::new(&s, cell(13, 24)).unwrap();
+        assert_eq!((layout.width, layout.height), (548, 298));
+        assert_eq!((layout.cols, layout.rows), (31, 7));
+    }
+
+    #[test]
+    fn reject_grids_that_exceed_the_probe_or_correction_limit() {
+        let mut s = Settings {
+            rows: Some(801),
+            ..Settings::default()
+        };
+        let err = Layout::new(&s, cell(14, 25)).unwrap_err();
+        assert!(err.to_string().contains("could not fit"));
+        s.rows = Some(5);
+        let err = Layout::new(&s, cell(14, 25)).unwrap_err();
+        assert!(err.to_string().contains("could not resolve"));
     }
 }
