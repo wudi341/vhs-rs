@@ -47,6 +47,8 @@ Unix 的交互录制测试需要 Bash、stty 和 dd。通过外层伪终端把 1
 
 ## 0.1.2 实录与回放
 
+从 `4286031` 导出干净源码，复用已编译的依赖，在 Linux x86-64 GNU 工具链上分别执行 `cargo test --locked --all-features` 和 `cargo test --locked --no-default-features`。两次都传入 `-- --include-ignored --test-threads=1 --nocapture` 并提供上游源码、参考程序、完整回放语料和可选工具。完整配置通过 124 项，精简配置通过 119 项，无失败和忽略项。详见[分套件结果](tests-0.1.2.csv)。每个配置各运行两个并发重绘会话，持续 120 秒后编码并解码。测试期间还有其他任务在运行。
+
 Linux x86-64 musl 完整版来自 `38592bd`，程序 SHA-256 为 `375cdbc61cc86fa48c5c06eda387adf6cac075ed10fdaa809bdad5519ac31d49`。下表是这份程序的独立验收结果。
 
 | 检查 | 结果 |
@@ -70,6 +72,12 @@ Linux x86-64 musl 完整版来自 `38592bd`，程序 SHA-256 为 `375cdbc61cc86f
 [15 份对照脚本](typing-speed-0.1.2.csv)分别用 Go、修复前的 `38592bd` 和 `4286031` 的两个 Linux 构建校验并执行。修复前有 6 份执行结果不同，修复后 15 份的成功或失败及标记是否出现都与 Go 一致。还存在 1 处校验差异。`Set TypingSpeed "25ms"` 把单位一起放在引号中，Go 在执行时拒绝，Rust 在校验时拒绝。为保证可移植性，建议用 `Set TypingSpeed 25ms`。
 
 每个输入为 `Output trace.txt`、`Set Shell bash`、表中 `script`、`Sleep 160ms` 四行，使用 LF 换行，包含末尾换行。`go`、`pre`、`full`、`local` 分别代表以上四个程序。`accept` 和 `success` 记录校验、执行是否成功。`saw_input` 表示文本快照中出现 `READY` 或 `readyOK`，没有输入标记的对照也保留该列。
+
+### 不完整的脚本
+
+将 [demo](../examples/demo.tape)、[wait](../examples/wait.tape)、展示和基准脚本、上游 JQP 以及一份带中文和表情的 CRLF 脚本分别截取从首字节到每个字节的内容，含完整文件。仅执行 `validate`。对每个 Rust 程序分别传入文件名列表和通配符，按报错文件名比对。[3,104 份输入](truncation-0.1.2.csv)在两个 Linux 静态程序和 Wine 下的 Windows 交叉构建上判断一致。三版均接受 1,187 份，拒绝 1,917 份。与修复前相比，只改变了 5 个把 `ms` 截成 `m` 的片段。
+
+对 Go 参考程序只校验有效 UTF-8，排除 213 个截在多字节字符内的片段。双方都接受 1,187 份，都正常拒绝 966 份。只有 Go 放行的 735 份中，637 份字符串未闭合、69 份 `Set` 缺值、29 份正则未闭合。Rust 会在启动 Shell 前拒绝这些输入。另有 3 份使 Go 返回 2，已将异常批次拆到单文件确认，Rust 均正常拒绝。这组输入特意覆盖了残缺脚本，不用于估计正常脚本的通过率。
 
 ### 多轮对照
 

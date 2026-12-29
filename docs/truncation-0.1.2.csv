@@ -1,0 +1,8 @@
+source,files,invalid_utf8,accepted,rejected,both_valid,both_invalid,only_go_valid,only_rust_valid,go_exit_2_rust_invalid,go_exit_2_rust_valid
+demo,579,0,494,85,494,56,29,0,0,0
+wait,338,0,122,216,122,144,69,0,3,0
+showcase,1374,190,297,1077,297,427,460,0,0,0
+benchmark,317,0,132,185,132,135,50,0,0,0
+jqp,345,0,104,241,104,144,97,0,0,0
+unicode,151,23,38,113,38,60,30,0,0,0
+total,3104,213,1187,1917,1187,966,735,0,3,0
