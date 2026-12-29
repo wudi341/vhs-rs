@@ -1,10 +1,7 @@
 use std::env;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::{Arc, atomic::Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -17,7 +14,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::{
     CANCELLED,
-    config::{Outputs, Plan},
+    config::{Cancellation, Outputs, Plan},
     tape::{self, Op},
 };
 
@@ -265,7 +262,7 @@ async fn request(channel: &mut Channel<Msg>, slot: OwnedSemaphorePermit) -> Resu
         }
     }
     ensure!(started, "expected a shell request");
-    let cancelled = Arc::new(AtomicBool::new(false));
+    let cancelled = Cancellation::default();
     let stop = cancelled.clone();
     // A cancelled blocking job can outlive this future. Keep its slot until
     // it exits, or until the completed video has been sent to the client.
@@ -274,7 +271,7 @@ async fn request(channel: &mut Channel<Msg>, slot: OwnedSemaphorePermit) -> Resu
         tokio::select! {
             result = &mut job => break result??,
             msg = channel.wait() => if matches!(msg,None|Some(ChannelMsg::Close|ChannelMsg::Signal{..})) {
-                cancelled.store(true,Ordering::Relaxed);
+                cancelled.cancel();
                 return Ok(());
             }
         }
@@ -283,10 +280,11 @@ async fn request(channel: &mut Channel<Msg>, slot: OwnedSemaphorePermit) -> Resu
     Ok(())
 }
 
-fn render(input: &[u8], cancel: Arc<AtomicBool>) -> Result<(tempfile::TempDir, PathBuf)> {
+fn render(input: &[u8], cancel: Cancellation) -> Result<(tempfile::TempDir, PathBuf)> {
+    cancel.check()?;
     let commands = tape::parse(Path::new("<ssh>"), std::str::from_utf8(input)?)?;
     let mut plan = Plan::build(commands, &[], true)?;
-    plan.cancelled = cancel;
+    plan.cancellation = cancel;
     let dir = tempfile::tempdir()?;
     let file = if plan.outputs.mp4.is_some() {
         "out.mp4"

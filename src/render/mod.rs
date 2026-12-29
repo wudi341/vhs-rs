@@ -9,7 +9,7 @@ use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::vte::ansi::CursorShape;
 use anyhow::Result;
 
-use crate::config::Settings;
+use crate::config::{Cancellation, Settings};
 use crate::layout::{CellSize, Layout};
 use crate::terminal::Snapshot;
 use crate::theme::{Rgb8, Theme};
@@ -29,9 +29,14 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    pub fn new(settings: &Settings, layout: Layout, fonts: Fonts) -> Result<Self> {
+    pub fn new(
+        settings: &Settings,
+        layout: Layout,
+        fonts: Fonts,
+        cancel: &Cancellation,
+    ) -> Result<Self> {
         let (w, h) = (layout.content_width(), layout.content_height());
-        let (composed, clip) = window::background(settings, layout)?;
+        let (composed, clip) = window::background(settings, layout, cancel)?;
         Ok(Self {
             composed,
             clip,
@@ -287,7 +292,7 @@ mod tests {
         };
         let (fonts, cell) = Fonts::new(&s).unwrap();
         let layout = Layout::new(&s, cell).unwrap();
-        let mut r = Renderer::new(&s, layout, fonts).unwrap();
+        let mut r = Renderer::new(&s, layout, fonts, &Cancellation::default()).unwrap();
         let mut term = Terminal::new(layout, s.theme.clone(), false);
         for bytes in [b"".as_slice(), b"\x1b[44m\x1b[2J", b"\x1b[2;5Htest"] {
             term.feed(bytes);
@@ -314,7 +319,7 @@ mod tests {
         let (fonts, cell) = Fonts::new(&s).unwrap();
         let layout = Layout::new(&s, cell).unwrap();
         let mut term = Terminal::new(layout, s.theme.clone(), false);
-        let mut r = Renderer::new(&s, layout, fonts).unwrap();
+        let mut r = Renderer::new(&s, layout, fonts, &Cancellation::default()).unwrap();
         term.feed(
             "\x1b[1;31m█\x1b[0;38;5;46m█\x1b[38;2;33;44;55m█\x1b[0;7m \x1b[0;4m \x1b[m".as_bytes(),
         );

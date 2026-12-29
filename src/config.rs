@@ -163,8 +163,23 @@ impl Settings {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct Cancellation(Arc<AtomicBool>);
+
+impl Cancellation {
+    #[cfg(feature = "ssh")]
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub fn check(&self) -> Result<()> {
+        ensure!(!self.0.load(Ordering::Relaxed), "recording cancelled");
+        crate::check_cancelled()
+    }
+}
+
 pub struct Plan {
-    pub cancelled: Arc<AtomicBool>,
+    pub cancellation: Cancellation,
     pub settings: Settings,
     pub outputs: Outputs,
     pub actions: Vec<Command>,
@@ -172,11 +187,7 @@ pub struct Plan {
 
 impl Plan {
     pub fn check(&self) -> Result<()> {
-        ensure!(
-            !self.cancelled.load(Ordering::Relaxed),
-            "recording cancelled"
-        );
-        crate::check_cancelled()
+        self.cancellation.check()
     }
 
     /// Do all fallible setup before starting the shell. Env is scoped to this
@@ -248,7 +259,7 @@ impl Plan {
             which::which("ffmpeg").context("ffmpeg is required to encode MP4 or WebM")?;
         }
         Ok(Self {
-            cancelled: Arc::default(),
+            cancellation: Cancellation::default(),
             settings,
             outputs,
             actions,

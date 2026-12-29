@@ -1,11 +1,11 @@
-use std::io::{BufReader, Write};
+use std::io::{BufReader, Read, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, ensure};
 use swash::scale::image::{Content, Image};
 
-use crate::theme::Rgb8;
+use crate::{config::Cancellation, ffmpeg::Ffmpeg, theme::Rgb8};
 
 pub type Pixel = [u8; 4];
 
@@ -99,7 +99,7 @@ impl Canvas {
         Ok(())
     }
 
-    pub fn background(path: &Path, width: u32, height: u32) -> Result<Self> {
+    pub fn background(path: &Path, width: u32, height: u32, cancel: &Cancellation) -> Result<Self> {
         let path = path
             .canonicalize()
             .with_context(|| format!("cannot open margin image {}", path.display()))?;
@@ -111,8 +111,18 @@ impl Canvas {
             dst.load_png(&path)?;
         } else {
             // For other image formats reuse the optional video decoder.
-            let result = Command::new("ffmpeg")
-                .args(["-nostdin", "-v", "error", "-i"])
+            let mut command = Command::new("ffmpeg");
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-protocol_whitelist",
+                    "file,pipe",
+                    "-i",
+                ])
                 .arg(&path)
                 .args([
                     "-vf",
@@ -124,16 +134,25 @@ impl Canvas {
                     "-f",
                     "rawvideo",
                     "pipe:1",
-                ])
-                .output()
+                ]);
+            let mut decoder = Ffmpeg::spawn(&mut command, cancel)
                 .context("non-PNG margin images require ffmpeg")?;
+            // Decode directly into our buffer. Do not allocate another full
+            // canvas or collect unbounded stdout from an external process.
             let bytes = dst.pixels.as_flattened_mut();
-            ensure!(
-                result.status.success() && result.stdout.len() == bytes.len(),
-                "cannot decode margin image: {}",
-                String::from_utf8_lossy(&result.stderr)
-            );
-            bytes.copy_from_slice(&result.stdout);
+            let mut stdout = decoder
+                .stdout
+                .take()
+                .context("missing decoded margin image")?;
+            let frame = stdout.read_exact(bytes);
+            if frame.is_ok() {
+                ensure!(
+                    stdout.read(&mut [0])? == 0,
+                    "unexpected data after margin image"
+                );
+            }
+            decoder.wait().context("cannot decode margin image")?;
+            frame.context("incomplete margin image")?;
             for px in &mut dst.pixels {
                 px[3] = 255;
             }
@@ -184,5 +203,25 @@ impl Canvas {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn external_margin_decoder_reads_one_complete_image() {
+        if which::which("ffmpeg").is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("two colors.ppm");
+        std::fs::write(&path, b"P6\n2 1\n255\n\x11\x22\x33\x44\x55\x66").unwrap();
+        let cancel = Cancellation::default();
+        let image = Canvas::background(&path, 2, 1, &cancel).unwrap();
+        assert_eq!(image.pixels, [[17, 34, 51, 255], [68, 85, 102, 255]]);
+        std::fs::write(&path, b"not an image").unwrap();
+        assert!(Canvas::background(&path, 2, 1, &cancel).is_err());
     }
 }

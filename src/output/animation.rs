@@ -10,7 +10,7 @@ use anyhow::Result;
 use gif::{Encoder, Frame, Repeat};
 
 use super::file::Staged;
-use crate::check_cancelled;
+use crate::config::Cancellation;
 use crate::render::canvas::{Canvas, Pixel};
 use crate::theme::Rgb8;
 
@@ -43,7 +43,7 @@ impl Animation {
         })
     }
 
-    pub fn push(&mut self, image: &Canvas, frames: u64) -> Result<()> {
+    pub fn push(&mut self, image: &Canvas, frames: u64, cancel: &Cancellation) -> Result<()> {
         debug_assert!(frames > 0);
         let mut frame = difference(&mut self.previous, image);
         frame.delay = DELAY_CS;
@@ -55,7 +55,7 @@ impl Animation {
             idle.delay = DELAY_CS;
             idle.make_lzw_pre_encoded();
             for _ in 1..frames {
-                check_cancelled()?;
+                cancel.check()?;
                 self.encoder.write_lzw_pre_encoded_frame(&idle)?;
             }
         }
@@ -336,12 +336,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.gif");
         let mut gif = Animation::new(&path, 16, 8).unwrap();
+        let cancel = Cancellation::default();
         let mut image = Canvas::new(16, 8, [4, 4, 4, 255]);
         for i in 0..25 {
             image.rect(i % 16, 0, 1, 1, [0, i as u8, 0]);
-            gif.push(&image, 1).unwrap();
+            gif.push(&image, 1, &cancel).unwrap();
         }
-        gif.push(&image, 25 * 700).unwrap();
+        gif.push(&image, 25 * 700, &cancel).unwrap();
         gif.finish().unwrap();
         let mut decoder = gif::DecodeOptions::new()
             .read_info(File::open(path).unwrap())
@@ -363,7 +364,7 @@ mod tests {
         let mut cached = None;
         for color in colors {
             let img = Canvas::new(200, 100, color);
-            encoder.push(&img, 1).unwrap();
+            encoder.push(&img, 1, &Cancellation::default()).unwrap();
             assert!(!encoder.last_lzw.is_empty());
             assert_eq!(
                 encoder.last_lzw,

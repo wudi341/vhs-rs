@@ -912,8 +912,7 @@ fn ffmpeg_outputs_have_even_dimensions_and_correct_codecs() {
 }
 
 #[cfg(target_os = "linux")]
-#[test]
-fn interrupt_reaps_jobs_and_preserves_existing_files() {
+fn interrupt_after_start(mut child: std::process::Child, dir: &TempDir) {
     use nix::{
         sys::signal::{Signal, kill},
         unistd::Pid,
@@ -922,6 +921,40 @@ fn interrupt_reaps_jobs_and_preserves_existing_files() {
         thread,
         time::{Duration, Instant},
     };
+    let start = Instant::now();
+    let pid = loop {
+        if let Ok(text) = fs::read_to_string(dir.path().join("job.pid"))
+            && !text.trim().is_empty()
+        {
+            break text;
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("recorded command did not start");
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let interrupted = Instant::now();
+    kill(Pid::from_raw(child.id() as i32), Signal::SIGTERM).unwrap();
+    while child.try_wait().unwrap().is_none() {
+        if interrupted.elapsed() > Duration::from_secs(3) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("cancellation timed out");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let result = child.wait_with_output().unwrap();
+    assert!(!result.status.success());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(stderr.contains("cancelled"), "{stderr}");
+    assert!(!Path::new("/proc").join(pid.trim()).exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn interrupt_reaps_jobs_and_preserves_existing_files() {
     for command in [
         "sh -c 'echo $$ > job.pid; exec sleep 30'",
         "sleep 30 & echo $! > job.pid; wait",
@@ -929,7 +962,6 @@ fn interrupt_reaps_jobs_and_preserves_existing_files() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("record.gif");
         fs::write(&target, b"previous").unwrap();
-        let id = dir.path().join("job.pid");
         let mut child = vhs(&dir)
             .arg("-q")
             .stdin(Stdio::piped())
@@ -942,35 +974,55 @@ fn interrupt_reaps_jobs_and_preserves_existing_files() {
             "Output record.gif\nSet TypingSpeed 0ms\nType \"{command}\"\nEnter\nSleep 35s"
         )
         .unwrap();
-        let start = Instant::now();
-        let pid = loop {
-            if let Ok(text) = fs::read_to_string(&id)
-                && !text.trim().is_empty()
-            {
-                break text;
-            }
-            if start.elapsed() > Duration::from_secs(10) {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("recorded command did not start");
-            }
-            thread::sleep(Duration::from_millis(10));
-        };
-        let interrupted = Instant::now();
-        kill(Pid::from_raw(child.id() as i32), Signal::SIGTERM).unwrap();
-        while child.try_wait().unwrap().is_none() {
-            if interrupted.elapsed() > Duration::from_secs(3) {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("cancellation timed out");
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-        let result = child.wait_with_output().unwrap();
-        assert!(!result.status.success());
-        assert!(String::from_utf8_lossy(&result.stderr).contains("cancelled"));
-        assert!(!Path::new("/proc").join(pid.trim()).exists());
+        interrupt_after_start(child, &dir);
         assert_eq!(fs::read(&target).unwrap(), b"previous");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn interrupt_reaps_ffmpeg_during_write_finish_and_margin_decode() {
+    use std::os::unix::fs::PermissionsExt;
+    for (name, action, drain) in [
+        ("video.mp4", "Output video.mp4", ""),
+        ("video.mp4", "Output video.mp4", "cat >/dev/null"),
+        (
+            "test.gif",
+            "Output test.gif Set Margin 4 Set MarginFill pad.jpg",
+            "",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join(name);
+        fs::write(&target, b"previous").unwrap();
+        fs::write(dir.path().join("pad.jpg"), "test input").unwrap();
+        let encoder = dir.path().join("ffmpeg");
+        fs::write(
+            &encoder,
+            format!("#!/bin/sh\n{drain}\necho $$ > job.pid\nexec sleep 10\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&encoder, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(
+            dir.path().join("clip.tape"),
+            format!("{action} Set Shell bash Set Width 640 Set Height 400 Sleep 200ms"),
+        )
+        .unwrap();
+        let path =
+            std::env::join_paths([dir.path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+        let child = vhs(&dir)
+            .env("PATH", path)
+            .args(["-q", "clip"])
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        interrupt_after_start(child, &dir);
+        assert_eq!(fs::read(&target).unwrap(), b"previous");
+        assert_eq!(
+            fs::read_dir(dir.path()).unwrap().count(),
+            5,
+            "staged file left behind"
+        );
     }
 }
 
@@ -1062,6 +1114,11 @@ fn native_media_without_ffmpeg_and_failure_preserves_video() {
     let output = run(&["-o", "movie.mp4"]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("test encoder error"));
+    assert_eq!(fs::read(&movie).unwrap(), b"keep");
+    fs::write(&broken, "#!/bin/sh\n/bin/cat >/dev/null\n").unwrap();
+    let empty = run(&["-o", "movie.mp4"]);
+    assert!(!empty.status.success());
+    assert!(String::from_utf8_lossy(&empty.stderr).contains("produced no video"));
     assert_eq!(fs::read(&movie).unwrap(), b"keep");
 }
 

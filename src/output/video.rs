@@ -1,21 +1,20 @@
 //! One raw RGBA stream feeds both video codecs. FFmpeg receives literal
 //! arguments and private output paths, never a shell command.
-use std::fs::File;
-use std::io::{Read, Seek, Write};
-use std::process::{Child, Command, Stdio};
+use std::io::Write;
+use std::process::{Command, Stdio};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, ensure};
 
 use super::file::Staged;
-use crate::check_cancelled;
-use crate::config::Plan;
+use crate::config::{Cancellation, Plan};
+use crate::ffmpeg::Ffmpeg;
 use crate::layout::Layout;
 use crate::render::canvas::Canvas;
 use crate::theme::hex;
 
 pub struct Video {
-    process: Child,
-    errors: File,
+    process: Ffmpeg,
+    cancellation: Cancellation,
     files: Vec<Staged>,
 }
 
@@ -26,28 +25,23 @@ impl Video {
         }
         let s = &plan.settings;
         let mut command = Command::new("ffmpeg");
-        let errors = tempfile::tempfile()?;
-        command
-            .stdin(Stdio::piped())
-            .stderr(errors.try_clone()?)
-            .stdout(Stdio::null())
-            .args([
-                "-hide_banner",
-                "-nostdin",
-                "-loglevel",
-                "error",
-                "-y",
-                "-f",
-                "rawvideo",
-                "-pix_fmt",
-                "rgba",
-                "-s:v",
-                &format!("{}x{}", layout.width, layout.height),
-                "-framerate",
-                &super::OUTPUT_FPS.to_string(),
-                "-i",
-                "pipe:0",
-            ]);
+        command.stdin(Stdio::piped()).stdout(Stdio::null()).args([
+            "-hide_banner",
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "-s:v",
+            &format!("{}x{}", layout.width, layout.height),
+            "-framerate",
+            &super::OUTPUT_FPS.to_string(),
+            "-i",
+            "pipe:0",
+        ]);
         let edge = if s.margin() > 0 {
             hex(&s.margin_fill).unwrap_or(s.theme.background())
         } else {
@@ -96,58 +90,43 @@ impl Video {
             command.args(["-f", format]).arg(dest.temp_path());
             files.push(dest);
         }
-        let process = command.spawn().context("cannot start ffmpeg")?;
+        let process = Ffmpeg::spawn(&mut command, &plan.cancellation)?;
         Ok(Some(Self {
             process,
-            errors,
+            cancellation: plan.cancellation.clone(),
             files,
         }))
     }
 
     pub fn push(&mut self, image: &Canvas, frames: u64) -> Result<()> {
         for _ in 0..frames {
-            check_cancelled()?;
+            self.cancellation.check()?;
             let stdin = self
                 .process
                 .stdin
                 .as_mut()
                 .context("ffmpeg has no input stream")?;
             if let Err(e) = stdin.write_all(image.pixels.as_flattened()) {
-                self.wait()?;
+                self.process.wait()?;
                 return Err(e).context("could not stream frame to ffmpeg");
             }
         }
         Ok(())
     }
 
-    fn wait(&mut self) -> Result<()> {
-        self.process.stdin.take();
-        let status = self.process.wait()?;
-        if !status.success() {
-            self.errors.rewind()?;
-            let mut message = String::new();
-            Read::by_ref(&mut self.errors)
-                .take(8192)
-                .read_to_string(&mut message)?;
-            bail!("ffmpeg failed ({status}): {}", message.trim());
-        }
-        Ok(())
-    }
-
     pub fn finish(mut self) -> Result<()> {
-        self.wait()?;
-        for file in self.files.drain(..) {
+        self.process.wait()?;
+        // Check every destination before replacing the first existing file.
+        for file in &self.files {
+            ensure!(
+                file.file()?.metadata()?.len() > 0,
+                "ffmpeg produced no video"
+            );
+        }
+        for file in self.files {
+            self.cancellation.check()?;
             file.commit()?;
         }
         Ok(())
-    }
-}
-
-impl Drop for Video {
-    fn drop(&mut self) {
-        if let Ok(None) = self.process.try_wait() {
-            let _ = self.process.kill();
-            let _ = self.process.wait();
-        }
     }
 }

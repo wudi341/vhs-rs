@@ -1,5 +1,6 @@
 mod config;
 mod console;
+mod ffmpeg;
 mod interactive;
 mod keys;
 mod layout;

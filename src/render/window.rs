@@ -3,7 +3,7 @@ use std::path::Path;
 use anyhow::Result;
 
 use super::canvas::{Canvas, Pixel, opaque};
-use crate::config::Settings;
+use crate::config::{Cancellation, Settings};
 use crate::layout::Layout;
 use crate::tape::Bar;
 use crate::theme;
@@ -29,7 +29,7 @@ impl Clip {
     }
 }
 
-pub fn background(s: &Settings, layout: Layout) -> Result<(Canvas, Clip)> {
+pub fn background(s: &Settings, layout: Layout, cancel: &Cancellation) -> Result<(Canvas, Clip)> {
     let mut clip = Clip {
         skip: vec![0; layout.content_height() as usize],
         edge: Vec::new(),
@@ -39,7 +39,7 @@ pub fn background(s: &Settings, layout: Layout) -> Result<(Canvas, Clip)> {
     let mut base = match s.margin_fill.as_str() {
         "" => Canvas::new(width, height, opaque(s.theme.background())),
         fill if fill.starts_with('#') => Canvas::new(width, height, opaque(theme::hex(fill)?)),
-        image => Canvas::background(Path::new(image), width, height)?,
+        image => Canvas::background(Path::new(image), width, height, cancel)?,
     };
     let (w, h) = (width - 2 * margin, height - 2 * margin);
     let m = margin as i32;

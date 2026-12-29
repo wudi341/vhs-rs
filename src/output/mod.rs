@@ -8,8 +8,7 @@ use std::path::Path;
 
 use anyhow::{Result, ensure};
 
-use crate::check_cancelled;
-use crate::config::Plan;
+use crate::config::{Cancellation, Plan};
 use crate::layout::Layout;
 use crate::render::{Renderer, canvas::Canvas, fonts::Fonts};
 use crate::timeline::Timeline;
@@ -50,7 +49,7 @@ pub fn save(
     if timeline.shots.is_empty() && timeline.runs.is_empty() {
         return Ok(());
     }
-    let mut renderer = Renderer::new(&plan.settings, layout, fonts)?;
+    let mut renderer = Renderer::new(&plan.settings, layout, fonts, &plan.cancellation)?;
     for (path, snapshot) in &timeline.shots {
         plan.check()?;
         renderer.draw(&timeline.load(*snapshot)?);
@@ -59,6 +58,7 @@ pub fn save(
         renderer.composed.png(&mut writer)?;
         writer.flush()?;
         drop(writer);
+        plan.check()?;
         file.commit()?;
     }
     let mut gif = plan
@@ -100,11 +100,18 @@ pub fn save(
         }
         renderer.draw(&timeline.load(run.frame)?);
         if let Some(dir) = &plan.outputs.frames {
-            write_frames(dir, first, run.ticks, &renderer.text, &renderer.cursor)?;
+            write_frames(
+                dir,
+                first,
+                run.ticks,
+                &renderer.text,
+                &renderer.cursor,
+                &plan.cancellation,
+            )?;
         }
         if frames > 0 {
             if let Some(gif) = &mut gif {
-                gif.push(&renderer.composed, frames)?;
+                gif.push(&renderer.composed, frames, &plan.cancellation)?;
             }
             if let Some(video) = &mut video {
                 video.push(&renderer.composed, frames)?;
@@ -115,17 +122,25 @@ pub fn save(
         video.finish()?;
     }
     if let Some(gif) = gif {
+        plan.check()?;
         gif.finish()?;
     }
     Ok(())
 }
 
-fn write_frames(dir: &Path, first: u64, count: u64, text: &Canvas, cursor: &Canvas) -> Result<()> {
+fn write_frames(
+    dir: &Path,
+    first: u64,
+    count: u64,
+    text: &Canvas,
+    cursor: &Canvas,
+    cancel: &Cancellation,
+) -> Result<()> {
     for (layer, canvas) in [("text", text), ("cursor", cursor)] {
         let mut bytes = Vec::new();
         canvas.png(&mut bytes)?;
         for i in first..first + count {
-            check_cancelled()?;
+            cancel.check()?;
             let f = Staged::new(&dir.join(format!("frame-{layer}-{i:05}.png")))?;
             f.file()?.write_all(&bytes)?;
             f.commit()?;
