@@ -1,5 +1,7 @@
 # 来源与许可
 
+项目作者为 [wzx](https://github.com/wudi341) 与 VHS-RS 贡献者。项目源代码采用 [MIT 许可证](LICENSE)。随附的第三方材料保留其原有权利与署名。
+
 VHS-RS 是独立实现的 Rust 项目。命令名、Tape 语法和终端行为参考 [Charmbracelet VHS v2.0.1](https://github.com/charmbracelet/vhs/tree/7952ba1889d6a4349a1e70f4d5c2d00d731dad7a)。本项目与 Charmbracelet 没有隶属关系。
 
 ## 随项目提供的内容
