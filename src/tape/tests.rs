@@ -1,0 +1,99 @@
+use super::*;
+
+fn parse_str(input: &str) -> Result<Vec<Command>> {
+    parse(Path::new("test.tape"), input)
+}
+
+#[test]
+fn compact_timing_and_raw_text() {
+    let commands = parse_str("\u{feff}# test\r\nType@.1 `printf 'a\\nb' #` Sleep 500 ms Enter@1s 2\r\nCopy hello world Paste").unwrap();
+    assert_eq!(commands.len(), 5);
+    assert!(
+        matches!(&commands[0].op, Op::Type(t,Some(d)) if t=="printf 'a\\nb' #" && *d==Duration::from_millis(100))
+    );
+    assert!(matches!(&commands[1].op, Op::Sleep(d) if *d == Duration::from_millis(500)));
+    assert!(
+        matches!(&commands[2].op, Op::Press(Key::Enter,_,Some(d),2) if *d==Duration::from_secs(1))
+    );
+    assert!(matches!(&commands[3].op, Op::Copy(s) if s=="hello world"));
+    assert_eq!(commands[0].at.to_string(), "test.tape:2:1");
+}
+
+#[test]
+fn waits_json_and_modifiers() {
+    let input = r##"Set Theme {
+        "name":"a} b", "background":"#171717"
+    }
+    Set WaitPattern /a\/b/ Set WaitTimeout 1m
+    Ctrl+Shift+Alt+Left Shift+Tab Alt+. Ctrl+@
+    Wait+Screen@.5s /foo\/bar/ Wait+Line /end\\/
+    ScrollUp@20ms 5 ScrollDown 2"##;
+    let commands = parse_str(input).unwrap();
+    assert!(matches!(&commands[1].op, Op::Set(Setting::WaitPattern(p)) if p.is_match("a/b")));
+    assert!(matches!(commands[2].op,Op::Set(Setting::WaitTimeout(t)) if t.as_secs()==60));
+    assert!(matches!(&commands[3].op, Op::Press(Key::Left,m,_,_) if m.ctrl && m.shift && m.alt));
+    assert!(matches!(commands[6].op, Op::Press(Key::Char('@'), _, _, _)));
+    assert!(
+        matches!(&commands[7].op, Op::Wait{screen:true,timeout:Some(t),pattern:Some(p)} if p.is_match("foo/bar") && t.as_millis()==500)
+    );
+    assert!(
+        matches!(&commands[8].op, Op::Wait{screen:false,pattern:Some(p),..} if p.is_match("end\\"))
+    );
+    assert!(matches!(commands[9].op, Op::Scroll(1, _, 5)));
+    assert!(matches!(commands[10].op, Op::Scroll(-1, None, 2)));
+}
+
+#[test]
+fn errors_are_located_and_aggregated() {
+    let err = parse_str("Set Oops 123\n  Wait+Bad\nType Enter\nSleep bar")
+        .unwrap_err()
+        .to_string();
+    for line in ["1:1", "2:3", "3:1", "4:1"] {
+        assert!(err.contains(line), "{err}");
+    }
+    for input in [
+        "Wait@0ms",
+        "Wait /[/",
+        "Wait /a",
+        "Set CursorBlink 1",
+        "Set WindowBar invalid",
+        "Set MarginFill \"#abc\"",
+        "Ctrl+Shift+C+Alt",
+        "Set FontSize 0",
+        "Set Framerate 0",
+        "Set PlaybackSpeed 0",
+        "Type 'abc",
+        "Screenshot a.jpg",
+        "Output dir",
+        "Source bad.png",
+        "Env A",
+        "Enter -1",
+        "Set Rows 0",
+        "Sleep 1.2.3s",
+        "Ctrl+",
+        "Type@fast hello",
+        "Sleep .5hour",
+    ] {
+        assert!(parse_str(input).is_err(), "{input}");
+    }
+}
+
+#[test]
+fn source_omits_outputs_and_detects_recursion() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.tape");
+    let part = dir.path().join("part.tape");
+    fs::write(&part, "Output should-not-exist.gif\nType hello").unwrap();
+    let commands = parse(&main, "Source part.tape Enter").unwrap();
+    assert_eq!(commands.len(), 2);
+    assert_eq!(commands[0].at.file.as_ref(), part);
+    fs::write(&part, "Source part.tape").unwrap();
+    assert!(
+        parse(&main, "Source part.tape")
+            .unwrap_err()
+            .to_string()
+            .contains("nested Source")
+    );
+    fs::write(&part, "").unwrap();
+    assert!(parse(&main, "Source part.tape").is_err());
+}

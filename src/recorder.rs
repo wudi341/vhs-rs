@@ -1,0 +1,281 @@
+use std::io::{BufWriter, Write};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail, ensure};
+use arboard::Clipboard;
+use regex::Regex;
+
+use crate::check_cancelled;
+use crate::config::Plan;
+use crate::keys::{Key, Modifiers};
+use crate::layout::Layout;
+use crate::output::file::Staged;
+use crate::pty::Session;
+use crate::tape::{Op, Setting};
+use crate::terminal::{Snapshot, Terminal};
+use crate::timeline::Timeline;
+
+const POLL: Duration = Duration::from_millis(25);
+const READY_QUIET: Duration = Duration::from_millis(100);
+
+pub fn record(plan: &Plan, layout: Layout, quiet: bool) -> Result<Timeline> {
+    let s = &plan.settings;
+    let text = plan.outputs.text.as_deref().map(Staged::new).transpose()?;
+    let mut transcript = text
+        .as_ref()
+        .map(|t| t.file().map(BufWriter::new))
+        .transpose()?;
+    let mut r = Recorder {
+        session: Session::launch(s, layout)?,
+        term: Terminal::new(layout, s.theme.clone(), s.blink),
+        timeline: Timeline::default(),
+        last: None,
+        visible: true,
+        capture: plan.outputs.has_frames(),
+        interval: Duration::from_secs_f64(1.0 / f64::from(s.fps)),
+        next: Instant::now(),
+        typing: s.typing,
+        clipboard: None,
+        local_copy: None,
+    };
+    r.ready()?;
+    r.next = Instant::now() + r.interval;
+    for command in &plan.actions {
+        check_cancelled()?;
+        if !quiet {
+            println!("{}", command.text);
+        }
+        r.execute(&command.op, plan)
+            .with_context(|| format!("{}: {}", command.at, command.text))?;
+        if let Some(file) = &mut transcript
+            && r.visible
+        {
+            writeln!(file, "{}\n{}", r.term.screen(), "─".repeat(80))?;
+        }
+    }
+    if r.capture && r.timeline.runs.is_empty() && r.visible {
+        r.delay(r.interval)?;
+    }
+    // Give immediately submitted commands a chance to finish, without adding
+    // a delay to the final recording or revealing hidden cleanup actions.
+    r.visible = false;
+    if !r.session.eof {
+        r.delay(Duration::from_millis(100))?;
+    }
+    if let Some(mut file) = transcript {
+        file.flush()?;
+    }
+    if let Some(text) = text {
+        text.commit()?;
+    }
+    ensure!(
+        !r.capture || !r.timeline.runs.is_empty(),
+        "no visible frames to record"
+    );
+    r.timeline.rotate(s.offset);
+    Ok(r.timeline)
+}
+
+struct Recorder {
+    session: Session,
+    term: Terminal,
+    timeline: Timeline,
+    last: Option<Arc<Snapshot>>,
+    visible: bool,
+    capture: bool,
+    interval: Duration,
+    next: Instant,
+    typing: Duration,
+    clipboard: Option<Clipboard>,
+    local_copy: Option<String>,
+}
+
+impl Recorder {
+    fn ready(&mut self) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut last = None;
+        while Instant::now() < deadline {
+            if self.pump(POLL)? {
+                last = Some(Instant::now());
+            }
+            ensure!(!self.session.eof, "shell exited before showing a prompt");
+            if last.is_some_and(|t| t.elapsed() >= READY_QUIET) {
+                break;
+            }
+        }
+        self.term.input();
+        Ok(())
+    }
+
+    fn pump(&mut self, timeout: Duration) -> Result<bool> {
+        check_cancelled()?;
+        let bytes = self.session.read(timeout)?;
+        let reply = self.term.feed(bytes.as_deref().unwrap_or_default());
+        self.session.write(reply.as_bytes())?;
+        Ok(bytes.is_some())
+    }
+
+    fn snapshot(&mut self, now: Instant) -> Arc<Snapshot> {
+        if let Some(frame) = self.term.snapshot(self.last.as_deref(), now) {
+            self.last = Some(Arc::new(frame));
+        }
+        self.last.as_ref().unwrap().clone()
+    }
+
+    fn sample(&mut self, now: Instant) {
+        if self.capture && self.visible {
+            while self.next <= now {
+                let frame = self.snapshot(self.next);
+                self.timeline.push(frame);
+                self.next += self.interval;
+            }
+        }
+    }
+
+    fn advance(&mut self, deadline: Instant, condition: Option<(bool, &Regex)>) -> Result<()> {
+        loop {
+            let now = Instant::now();
+            self.sample(now);
+            if let Some((screen, pattern)) = condition {
+                let value = if screen {
+                    self.term.screen()
+                } else {
+                    self.term.current_line()
+                };
+                if pattern.is_match(&value) {
+                    return Ok(());
+                }
+                if now >= deadline || self.session.eof {
+                    bail!(
+                        "timeout waiting for {} to match /{pattern}/; last value was: {value}",
+                        if screen { "Screen" } else { "Line" }
+                    );
+                }
+            }
+            if now >= deadline {
+                return Ok(());
+            }
+            let until = if self.visible && self.capture {
+                deadline.min(self.next)
+            } else {
+                deadline
+            };
+            self.pump(until.saturating_duration_since(now).min(POLL))?;
+        }
+    }
+
+    fn delay(&mut self, d: Duration) -> Result<()> {
+        self.advance(Instant::now() + d, None)
+    }
+
+    fn send(&mut self, key: Key, modifiers: Modifiers) -> Result<()> {
+        self.term.input();
+        self.session
+            .write(key.encode(modifiers, self.term.mode()).as_bytes())
+    }
+
+    fn type_text(&mut self, text: &str, delay: Duration) -> Result<()> {
+        if delay.is_zero() {
+            // Batch input to reduce write calls, but keep draining program
+            // output for large pastes.
+            let mut bytes = String::new();
+            for c in text.chars() {
+                bytes.push_str(&Key::typed(c).encode(Modifiers::default(), self.term.mode()));
+                if bytes.len() >= 1024 {
+                    self.term.input();
+                    self.session.write(bytes.as_bytes())?;
+                    bytes.clear();
+                    self.pump(Duration::ZERO)?;
+                }
+            }
+            self.term.input();
+            self.session.write(bytes.as_bytes())?;
+            return self.delay(Duration::from_millis(3));
+        }
+        for c in text.chars() {
+            self.send(Key::typed(c), Modifiers::default())?;
+            self.delay(delay)?;
+        }
+        Ok(())
+    }
+
+    fn screenshot(&mut self, path: &Path) -> Result<()> {
+        let when = if self.visible && self.capture {
+            self.next
+        } else {
+            Instant::now() + self.interval
+        };
+        self.advance(when, None)?;
+        let snapshot = self.snapshot(when);
+        self.timeline.shots.push((path.to_owned(), snapshot));
+        Ok(())
+    }
+
+    fn execute(&mut self, op: &Op, plan: &Plan) -> Result<()> {
+        match op {
+            Op::Env(..) => {} // Already passed to the child before startup.
+            Op::Set(Setting::TypingSpeed(t)) => self.typing = *t,
+            Op::Type(text, speed) => self.type_text(text, speed.unwrap_or(self.typing))?,
+            Op::Press(key, mods, speed, count) => {
+                let default = if mods.ctrl || (!mods.alt && !mods.shift) {
+                    self.typing
+                } else {
+                    Duration::ZERO
+                };
+                let delay = speed.unwrap_or(default);
+                for _ in 0..*count {
+                    self.send(*key, *mods)?;
+                    self.delay(delay)?;
+                }
+                if delay.is_zero() {
+                    self.delay(Duration::from_millis(3))?;
+                }
+            }
+            Op::Scroll(delta, speed, count) => {
+                for _ in 0..*count {
+                    self.term.scroll(*delta);
+                    self.delay(speed.unwrap_or(self.typing))?;
+                }
+            }
+            Op::Sleep(duration) => self.delay(*duration)?,
+            Op::Wait {
+                screen,
+                timeout,
+                pattern,
+            } => {
+                let deadline = Instant::now() + timeout.unwrap_or(plan.settings.wait_timeout);
+                let pattern = pattern.as_ref().unwrap_or(&plan.settings.wait_pattern);
+                self.advance(deadline, Some((*screen, pattern)))?;
+            }
+            Op::Visible(visible) => {
+                if *visible && !self.visible {
+                    self.next = Instant::now() + self.interval;
+                }
+                self.visible = *visible;
+            }
+            Op::Screenshot(path) => self.screenshot(path)?,
+            Op::Copy(text) => {
+                if self.clipboard.is_none() {
+                    self.clipboard = Clipboard::new().ok();
+                }
+                if let Some(cb) = &mut self.clipboard {
+                    let _ = cb.set_text(text.clone());
+                }
+                self.local_copy = Some(text.clone());
+            }
+            Op::Paste => {
+                let text = match &self.local_copy {
+                    Some(value) => value.clone(),
+                    None => Clipboard::new()?
+                        .get_text()
+                        .context("failed to read clipboard")?,
+                };
+                self.type_text(&text, Duration::ZERO)?;
+            }
+            _ => unreachable!("only recording actions remain after planning"),
+        }
+        Ok(())
+    }
+}

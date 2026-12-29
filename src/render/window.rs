@@ -1,0 +1,76 @@
+use std::path::Path;
+
+use anyhow::Result;
+
+use super::canvas::{Canvas, opaque};
+use crate::config::Settings;
+use crate::layout::Layout;
+use crate::tape::Bar;
+use crate::theme;
+
+pub fn background(s: &Settings, layout: Layout) -> Result<Canvas> {
+    let (width, height) = (layout.width, layout.height);
+    let margin = s.margin();
+    let mut base = match s.margin_fill.as_str() {
+        "" => Canvas::new(width, height, opaque(s.theme.background())),
+        fill if fill.starts_with('#') => Canvas::new(width, height, opaque(theme::hex(fill)?)),
+        image => Canvas::background(Path::new(image), width, height)?,
+    };
+    let (w, h) = (width - 2 * margin, height - 2 * margin);
+    let m = margin as i32;
+    let radius = s.radius.min(w / 2).min(h / 2);
+    base.rect(
+        m,
+        m + radius as i32,
+        w,
+        h - 2 * radius,
+        s.theme.background(),
+    );
+    for dy in 0..radius {
+        for y in [dy, h - 1 - dy] {
+            base.rect(
+                m + radius as i32,
+                m + y as i32,
+                w - 2 * radius,
+                1,
+                s.theme.background(),
+            );
+            for dx in 0..radius {
+                let dist = ((radius - dx) as f32 - 0.5).hypot((radius - dy) as f32 - 0.5);
+                let alpha = ((radius as f32 + 0.5 - dist).clamp(0., 1.) * 255.) as u8;
+                for x in [dx, w - 1 - dx] {
+                    base.blend(m + x as i32, m + y as i32, s.theme.background(), alpha);
+                }
+            }
+        }
+    }
+    if layout.bar > 0 {
+        let right = matches!(s.bar, Bar::ColorfulRight | Bar::RingsRight);
+        let rings = matches!(s.bar, Bar::Rings | Bar::RingsRight);
+        let r = (layout.bar / if rings { 5 } else { 6 }) as i32;
+        let cy = (layout.bar / 2) as i32;
+        let colors = if rings {
+            [[0x33; 3]; 3]
+        } else {
+            [[0xff, 0x4f, 0x4d], [0xfe, 0xbb, 0], [0, 0xcc, 0x1d]]
+        };
+        for (i, color) in colors.into_iter().enumerate() {
+            let offset = cy + i as i32 * (r * 2 + (layout.bar / 6) as i32);
+            let cx = if right { w as i32 - offset } else { offset };
+            for dy in -r..r {
+                for dx in -r..r {
+                    if !(0..w as i32).contains(&(cx + dx)) {
+                        continue;
+                    }
+                    let dist = (dx as f32 + 0.5).hypot(dy as f32 + 0.5);
+                    let mut alpha = (r as f32 - dist).clamp(0., 1.);
+                    if rings {
+                        alpha *= (dist - (r * 4 / 5) as f32 + 1.).clamp(0., 1.);
+                    }
+                    base.blend(m + cx + dx, m + cy + dy, color, (alpha * 255.) as u8);
+                }
+            }
+        }
+    }
+    Ok(base)
+}
