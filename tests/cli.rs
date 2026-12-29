@@ -360,9 +360,9 @@ fn native_stills_frames_and_video_override() {
         );
     }
     let script = "Output skipped.gif Output skipped/ Output kept.txt Set Width 420 Set Height 200 Sleep 80ms";
-    let result = stdin(&dir, &["-q", "-o", "nested/override.gif"], script);
+    let result = stdin(&dir, &["-q", "-o", "first.gif,nested/override.gif"], script);
     success(&result);
-    for name in ["skipped.gif", "skipped"] {
+    for name in ["skipped.gif", "skipped", "first.gif"] {
         assert!(!dir.path().join(name).exists());
     }
     assert!(dir.path().join("kept.txt").exists());
@@ -502,11 +502,15 @@ fn ffmpeg_outputs_have_even_dimensions_and_correct_codecs() {
     let dir = tempfile::tempdir().unwrap();
     success(&stdin(
         &dir,
-        &["-q", "-o", "test.gif,test.mp4,test.webm"],
-        "Set Width 321 Set Height 181 Set Padding 8 Set Framerate 20 Set PlaybackSpeed 2 Sleep 500ms",
+        &["-q"],
+        "Output test.gif Output test.mp4 Output test.webm Output layers/
+         Set Width 321 Set Height 181 Set Padding 8 Set Framerate 20 Set PlaybackSpeed 2 Sleep 500ms",
     ));
-    // Sample counts depend on OS scheduling. Compare the outputs of this
-    // single capture instead of expecting a particular number of PTY ticks.
+    // The scheduler can skip ticks under load. Each actual tick produces a
+    // text and cursor PNG. Derive the final timestamp from this capture.
+    let layers = fs::read_dir(dir.path().join("layers")).unwrap().count();
+    assert!(layers > 0 && layers.is_multiple_of(2));
+    let last_pts = (layers / 2 - 1) / 2;
     let mut gif = gif::DecodeOptions::new()
         .read_info(fs::File::open(dir.path().join("test.gif")).unwrap())
         .unwrap();
@@ -515,7 +519,7 @@ fn ffmpeg_outputs_have_even_dimensions_and_correct_codecs() {
         assert_eq!(frame.delay, 4);
         frames += 1;
     }
-    assert!((5..=9).contains(&frames), "{frames}");
+    assert_eq!(frames, 1 + last_pts * 25 / 20);
     for (file, codec) in [("test.mp4", "h264"), ("test.webm", "vp9")] {
         let result = Command::new("ffprobe")
             .current_dir(dir.path())
@@ -546,10 +550,7 @@ fn ffmpeg_outputs_have_even_dimensions_and_correct_codecs() {
             .unwrap()
             .parse()
             .unwrap();
-        assert!(
-            (seconds - f64::from(frames) / 25.).abs() < 0.001,
-            "{seconds}"
-        );
+        assert!((seconds - frames as f64 / 25.).abs() < 0.001, "{seconds}");
     }
 }
 

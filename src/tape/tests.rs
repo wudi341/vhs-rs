@@ -26,30 +26,22 @@ fn ctrl_chains_use_the_last_key_and_keep_operand_quoting_out_of_logs() {
     assert_eq!(cmds[3].to_string(), "Ctrl +");
     assert_eq!(cmds[4].to_string(), "Shift 1");
     assert!(matches!(cmds[5].op, Op::NoKey));
-    for input in [
-        "Ctrl+2",
-        "Alt+2",
-        "Shift+1",
-        "Ctrl+s",
-        "Ctrl+?",
-        "Ctrl+Tab",
-        "Ctrl+\"é\"",
-        "Alt+Up",
-        "Alt+Ctrl+x",
-        "Ctrl+C 2",
-        "Shift+Tab@10ms",
-    ] {
-        assert!(parse_str(input).is_err(), "{input}");
-    }
-    for input in [
-        r#"Ctrl+"2""#,
-        r#"Alt+"2""#,
-        r#"Ctrl+"s""#,
-        r#"Alt+"é""#,
-        "Ctrl+@",
-        "Ctrl+\\",
-    ] {
-        assert!(parse_str(input).is_ok(), "{input}");
+    assert!(parse_str("Ctrl+s").is_err());
+    assert!(parse_str(r#"Ctrl+"s""#).is_ok());
+    assert!(parse_str("Shift+Tab@10ms").is_err());
+}
+
+#[test]
+fn modifier_validation_matches_the_reference_cli() {
+    let matrix = include_str!("../../tests/fixtures/modifiers.txt");
+    for line in matrix.lines().filter(|line| !line.starts_with('#')) {
+        let (status, input) = line.split_once(' ').unwrap();
+        let expected = match status {
+            "ok" => true,
+            "err" => false,
+            _ => panic!("unknown fixture status in {line:?}"),
+        };
+        assert_eq!(parse_str(input).is_ok(), expected, "{input:?}");
     }
 }
 

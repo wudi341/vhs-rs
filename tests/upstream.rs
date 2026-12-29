@@ -134,6 +134,49 @@ Sleep 80ms
     assert_eq!(old.3, new.3);
 }
 
+#[test]
+#[ignore = "set VHS_UPSTREAM_ROOT and VHS_REFERENCE_BIN to VHS v2.0.1"]
+fn validate_readme_tape_blocks() {
+    let repo = PathBuf::from(std::env::var_os("VHS_UPSTREAM_ROOT").unwrap());
+    let readme = fs::read_to_string(repo.join("README.md")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    // The Source example refers to a local file left to the reader.
+    fs::write(dir.path().join("config.tape"), "Set Padding 18\n").unwrap();
+    let mut files = Vec::new();
+    let mut lines = readme.lines().enumerate();
+    while let Some((index, line)) = lines.next() {
+        if line.trim() != "```tape" {
+            continue;
+        }
+        let block = lines
+            .by_ref()
+            .map(|(_, line)| line)
+            .take_while(|line| line.trim() != "```")
+            .collect::<Vec<_>>()
+            .join("\n");
+        let name = format!("readme-line-{}.tape", index + 1);
+        fs::write(dir.path().join(&name), block).unwrap();
+        files.push(name);
+    }
+    assert_eq!(files.len(), 44, "expected the v2.0.1 README");
+    let reference = PathBuf::from(std::env::var_os("VHS_REFERENCE_BIN").unwrap())
+        .canonicalize()
+        .unwrap();
+    for exe in [reference, PathBuf::from(env!("CARGO_BIN_EXE_vhs"))] {
+        let output = Command::new(&exe)
+            .current_dir(dir.path())
+            .arg("validate")
+            .args(&files)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{exe:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
 /// Compare the presentation timeline against the *actual* number of samples
 /// per process. Independent real-time captures can differ by a tick.
 #[cfg(unix)]
