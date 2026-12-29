@@ -387,10 +387,13 @@ fn compare_tui_redraws_at_application_checkpoints() {
     let reference = PathBuf::from(std::env::var_os("VHS_REFERENCE_BIN").unwrap())
         .canonicalize()
         .unwrap();
+    // A PTY read can end just after MAIN. Complete each redraw before the
+    // first visible snapshot, even when the heading arrives on its own.
     let tape = r#"Output screen.txt
 Set Shell bash Set Rows 8 Set Columns 36 Set TypingSpeed 0ms
 Hide Type "exec bash redraw.sh" Enter
 Wait+Screen@5s /(?m)^MAIN$/
+Type "t" Wait+Screen@5s /(?m)^start   end$/
 Show Sleep 120ms
 Hide Type "a" Wait+Screen@5s /(?m)^PANEL$/
 Show Sleep 120ms
@@ -400,7 +403,9 @@ Hide Type "c" Wait+Screen@5s /(?m)^RETURNED$/
 Show Sleep 120ms"#;
     let app = r#"set -eu
 stty raw -echo
-printf '\033cMAIN\r\nstart\033[3g\033[?5W\tend\033[2;7r'
+printf '\033cMAIN'
+read -rn1
+printf '\r\nstart\033[3g\033[?5W\tend\033[2;7r'
 read -rn1
 printf '\033[?1049h\033[?25l\033[H\033[2JA\r\nB\r\nC\r\nD\033[2;4r\033[8;1HPANEL'
 read -rn1
@@ -431,7 +436,7 @@ read -rn1
     };
     let expected = capture(&reference);
     assert_eq!(expected.matches(&"─".repeat(80)).count(), 8);
-    assert!(expected.contains("start   end"));
+    assert!(expected.starts_with("MAIN\nstart   end\n"));
     assert!(expected.contains("SCROLLED"));
     assert!(expected.contains("RETURNED"));
     assert_eq!(capture(Path::new(env!("CARGO_BIN_EXE_vhs"))), expected);
