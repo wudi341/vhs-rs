@@ -53,7 +53,7 @@ fn open_gif(path: &Path) -> Result<std::fs::File> {
 
 pub fn publish(path: &Path, quiet: bool) -> Result<()> {
     ensure!(
-        path.extension().is_some_and(|ext| ext == "gif"),
+        crate::tape::output_extension(path) == Some("gif"),
         "must pass a GIF file"
     );
     #[cfg(feature = "ssh")]

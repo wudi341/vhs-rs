@@ -101,12 +101,17 @@ pub fn parse(file: &Path, input: &str) -> Result<Vec<Command>> {
     let mut errors = Vec::new();
     parse_into(file, input, false, &mut commands, &mut errors);
     ensure!(errors.is_empty(), "{}", errors.join("\n"));
-    ensure!(
-        !commands.is_empty(),
-        "{}: no input provided",
-        file.display()
-    );
     Ok(commands)
+}
+
+// Go's filepath.Ext includes the leading dot of a file named e.g. ".gif".
+pub fn output_extension(path: &Path) -> Option<&str> {
+    if path.as_os_str().as_encoded_bytes().ends_with(b"/") {
+        return None;
+    }
+    path.extension()
+        .and_then(|s| s.to_str())
+        .or_else(|| path.file_name()?.to_str()?.strip_prefix('.'))
 }
 
 fn parse_into(
@@ -223,7 +228,7 @@ fn command(l: &mut Lexer<'_>) -> Result<Op> {
                 }
                 _ => {
                     ensure!(
-                        path.ends_with('/') || Path::new(path).extension().is_some(),
+                        path.ends_with('/') || output_extension(Path::new(path)).is_some(),
                         "expected output file extension or folder with trailing slash"
                     );
                     Op::Output(path.into())
@@ -254,7 +259,10 @@ fn command(l: &mut Lexer<'_>) -> Result<Op> {
                 }
                 let quoted = matches!(next.peek(), Some('"' | '\'' | '`'));
                 let word = next.string("string")?;
-                if !quoted && (is_command(word) || !bare_string(word)) {
+                // Home is a bare word in VHS v2.0.1. The local Home key
+                // extension remains unambiguous with a count or delay.
+                let home_key = word == "Home" && matches!(next.peek(), Some('@' | '0'..='9'));
+                if !quoted && (!bare_string(word) || home_key) {
                     break;
                 }
                 parts.push(word);
@@ -366,7 +374,7 @@ fn modified(l: &mut Lexer<'_>, first: &str) -> Result<Op> {
 
 // Only bare identifiers have string token type without delimiters.
 // For example, 2 is a number, and lowercase s and m are time units.
-fn bare_string(value: &str) -> bool {
+pub fn bare_string(value: &str) -> bool {
     let mut bytes = value.bytes();
     (matches!(bytes.next(), Some(b'a'..=b'z' | b'A'..=b'Z'))
         || (value.starts_with('.') && !value.as_bytes().get(1).is_some_and(u8::is_ascii_digit)))
@@ -421,8 +429,11 @@ fn count(l: &mut Lexer<'_>) -> Result<u32> {
 }
 
 fn duration(l: &mut Lexer<'_>) -> Result<Duration> {
-    let value = l.number()?.parse::<f64>().context("invalid duration")?;
-    let seconds = value * l.time_unit()?;
+    parse_duration(l.number()?, l.time_unit()?)
+}
+
+fn parse_duration(raw: &str, unit: f64) -> Result<Duration> {
+    let seconds = raw.parse::<f64>().context("invalid duration")? * unit;
     ensure!(seconds <= i64::MAX as f64 / 1e9, "duration too large");
     Duration::try_from_secs_f64(seconds).context("invalid duration")
 }
@@ -443,7 +454,7 @@ fn setting(l: &mut Lexer<'_>) -> Result<Setting> {
     let name = l.word();
     let integer = |l: &mut Lexer<'_>, min: u32, max: u32| -> Result<u32> {
         let n: u32 = l
-            .number()?
+            .setting_number()?
             .parse()
             .with_context(|| format!("{name} expects an integer"))?;
         ensure!(
@@ -453,7 +464,13 @@ fn setting(l: &mut Lexer<'_>) -> Result<Setting> {
         Ok(n)
     };
     let real = |l: &mut Lexer<'_>| -> Result<f64> {
-        let n: f64 = l.number()?.parse().context("invalid number")?;
+        let value = l.setting_number()?;
+        let value = if name == "LoopOffset" {
+            value.strip_suffix('%').unwrap_or(value)
+        } else {
+            value
+        };
+        let n: f64 = value.parse().context("invalid number")?;
         ensure!(n.is_finite(), "{name} must be finite");
         Ok(n)
     };
@@ -469,14 +486,15 @@ fn setting(l: &mut Lexer<'_>) -> Result<Setting> {
             let sign = if l.eat('-') { -1.0 } else { 1.0 };
             LetterSpacing(sign * real(l)?)
         }
-        "LineHeight" | "PlaybackSpeed" => {
+        "LineHeight" => {
+            let n = real(l)?;
+            ensure!(n >= 0.0, "LineHeight must be nonnegative");
+            LineHeight(n)
+        }
+        "PlaybackSpeed" => {
             let n = real(l)?;
             ensure!(n > 0.0, "{name} must be positive");
-            if name == "LineHeight" {
-                LineHeight(n)
-            } else {
-                PlaybackSpeed(n)
-            }
+            PlaybackSpeed(n)
         }
         "Framerate" => Framerate(integer(l, 1, 1000)?),
         "LoopOffset" => {
@@ -507,12 +525,8 @@ fn setting(l: &mut Lexer<'_>) -> Result<Setting> {
         }),
         "BorderRadius" => BorderRadius(integer(l, 0, 65535)?),
         "CursorBlink" => CursorBlink(l.word().parse().context("expected boolean value")?),
-        "TypingSpeed" => TypingSpeed(duration(l)?),
-        "WaitTimeout" => {
-            let timeout = duration(l)?;
-            ensure!(!timeout.is_zero(), "WaitTimeout must be positive");
-            WaitTimeout(timeout)
-        }
+        "TypingSpeed" => TypingSpeed(parse_duration(l.setting_number()?, l.time_unit()?)?),
+        "WaitTimeout" => WaitTimeout(duration(l)?),
         "WaitPattern" => WaitPattern(pattern(l)?),
         "Theme" => Theme(l.theme()?.into()),
         _ => bail!("unknown setting: {name}"),

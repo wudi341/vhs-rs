@@ -36,7 +36,7 @@ impl Outputs {
     }
 
     pub fn set(&mut self, path: &Path, cli: bool) -> Result<()> {
-        let slot = match path.extension().and_then(|s| s.to_str()) {
+        let slot = match crate::tape::output_extension(path) {
             _ if !cli && path.to_string_lossy().ends_with('/') => &mut self.frames,
             Some("gif") => &mut self.gif,
             Some("mp4") => &mut self.mp4,
@@ -193,6 +193,9 @@ impl Plan {
     /// Do all fallible setup before starting the shell. Env is scoped to this
     /// recording, including when multiple SSH sessions run concurrently.
     pub fn build(commands: Vec<Command>, overrides: &[PathBuf], quiet: bool) -> Result<Self> {
+        // Empty and comment-only tapes are syntactically valid, but have
+        // nothing to execute. Do not launch a shell for them.
+        ensure!(!commands.is_empty(), "no input provided");
         let mut settings = Settings::default();
         let mut outputs = Outputs::default();
         let mut actions = Vec::new();

@@ -247,7 +247,7 @@ fn quote_path(path: &str) -> Result<String> {
         !path.contains(|c: char| c.is_control() && c != '\t'),
         "unsupported control character in tape name"
     );
-    if !path.contains(char::is_whitespace) && !path.contains(['#', '+', '@', '"', '\'', '`', '{']) {
+    if tape::bare_string(path) {
         return Ok(path.to_owned());
     }
     let delimiter = ['"', '\'', '`']

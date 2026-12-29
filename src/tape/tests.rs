@@ -5,6 +5,52 @@ fn parse_str(input: &str) -> Result<Vec<Command>> {
 }
 
 #[test]
+fn bare_home_is_a_string_unless_a_keypress_is_explicit() {
+    let commands = parse_str("Type Home Enter Copy Home Type 'go'\nHome Home 1 Home@10ms").unwrap();
+    assert_eq!(commands.len(), 6);
+    assert!(matches!(&commands[0].op, Op::Type(text, _) if text == "Home"));
+    assert!(matches!(&commands[2].op, Op::Copy(text) if text == "Home"));
+    assert!(matches!(&commands[3].op, Op::Type(text, _) if text == "go Home"));
+    for command in &commands[4..] {
+        assert!(matches!(command.op, Op::Press(Key::Home, ..)));
+    }
+}
+
+#[test]
+fn quoted_set_values_keep_numeric_checks_and_progress_text() {
+    let commands = parse_str(
+        r#"Set Width "640" Set Height '300' Set TypingSpeed `.025`
+        Set LetterSpacing "-1.2" Set LoopOffset "10%" Set LineHeight 0 Set WaitTimeout 0s"#,
+    )
+    .unwrap();
+    assert!(matches!(commands[0].op, Op::Set(Setting::Width(640))));
+    assert!(matches!(commands[1].op, Op::Set(Setting::Height(300))));
+    assert!(matches!(commands[2].op, Op::Set(Setting::TypingSpeed(t)) if t.as_millis()==25));
+    assert!(matches!(
+        commands[3].op,
+        Op::Set(Setting::LetterSpacing(-1.2))
+    ));
+    assert!(matches!(commands[4].op, Op::Set(Setting::LoopOffset(10.0))));
+    assert!(matches!(commands[5].op, Op::Set(Setting::LineHeight(0.0))));
+    assert!(matches!(commands[6].op, Op::Set(Setting::WaitTimeout(t)) if t.is_zero()));
+    assert_eq!(commands[2].to_string(), "Set TypingSpeed .025s");
+    assert_eq!(commands[4].to_string(), "Set LoopOffset 10%%");
+    for invalid in [
+        "Set Width '0'",
+        "Set Height '65536'",
+        "Set PlaybackSpeed 'NaN'",
+        "Set LineHeight '-1'",
+        "Set Framerate '1.5'",
+        "Set TypingSpeed '20ms'",
+        "Wait@0s",
+        "Enter '3'",
+        "Sleep '1'",
+    ] {
+        assert!(parse_str(invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
 fn modifiers_can_apply_to_a_whole_string_in_one_action() {
     let commands = parse_str(r#"Alt+abc Shift+"foo bar" Shift+Tab Ctrl+Left"#).unwrap();
     assert_eq!(commands.len(), 4);

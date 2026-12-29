@@ -5,7 +5,7 @@ use super::{Command, Op, Setting, lexer::Lexer};
 
 fn time(raw: &str) -> String {
     let mut input = Lexer::new(raw);
-    let value = input.number().unwrap_or_default();
+    let value = input.setting_number().unwrap_or_default();
     let unit = match input.word() {
         "ms" => "ms",
         "m" => "m",
@@ -52,7 +52,11 @@ impl fmt::Display for Command {
                     Setting::TypingSpeed(_) | Setting::WaitTimeout(_) => f.write_str(&time(raw)),
                     Setting::WaitPattern(p) => f.write_str(p.as_str()),
                     Setting::LoopOffset(_) => {
-                        write!(f, "{}%", raw.trim_end_matches('%').trim_end())
+                        let value = raw
+                            .trim_end_matches('%')
+                            .trim_end()
+                            .trim_matches(['"', '\'', '`']);
+                        write!(f, "{value}%")
                     }
                     Setting::Shell(s)
                     | Setting::FontFamily(s)
@@ -64,7 +68,7 @@ impl fmt::Display for Command {
             Op::Output(path) => write!(
                 f,
                 ".{} {}",
-                path.extension().and_then(|e| e.to_str()).unwrap_or("png"),
+                super::output_extension(path).unwrap_or("png"),
                 path.display()
             ),
             Op::Require(program) => f.write_str(program),

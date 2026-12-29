@@ -150,6 +150,15 @@ impl<'a> Lexer<'a> {
         Ok(&self.input[start..self.pos])
     }
 
+    // Set reads the value of a token, including a number inside quotes.
+    // Repeat counts and ordinary durations require a numeric token.
+    pub fn setting_number(&mut self) -> Result<&'a str> {
+        match self.peek() {
+            Some('"' | '\'' | '`') => self.string("number"),
+            _ => self.number(),
+        }
+    }
+
     pub fn time_unit(&mut self) -> Result<f64> {
         let mut look = *self;
         let unit = look.word();

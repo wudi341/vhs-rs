@@ -237,7 +237,8 @@ fn finish(mut actions: Vec<String>) -> String {
             }
         }
         result.push_str(command);
-        if count > 1 {
+        // A bare Home after Type would be another string operand.
+        if count > 1 || command == "Home" {
             result.push_str(&format!(" {count}"));
         }
         result.push('\n');
@@ -249,6 +250,20 @@ fn finish(mut actions: Vec<String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorded_home_is_a_key_even_after_text() {
+        let mut actions = Vec::new();
+        translate(b"back\x1b[Hxx", &mut actions);
+        let tape = finish(actions);
+        assert_eq!(tape, "Type \"back\"\nHome 1\nType \"xx\"\n");
+        let commands = crate::tape::parse(Path::new("home.tape"), &tape).unwrap();
+        assert_eq!(commands.len(), 3);
+        assert!(matches!(
+            commands[1].op,
+            crate::tape::Op::Press(crate::keys::Key::Home, ..)
+        ));
+    }
 
     #[test]
     fn recorded_alt_operands_are_portable_tape_tokens() {

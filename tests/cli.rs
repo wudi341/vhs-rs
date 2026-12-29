@@ -115,7 +115,15 @@ fn delayed_color_reply_is_consumed_before_returning_to_the_shell() {
 #[test]
 fn new_produces_one_valid_output_for_names_with_tape_delimiters() {
     let dir = tempfile::tempdir().unwrap();
-    for name in ["brace{one", "full\u{3000}space", "a@b+c#d", "a'b`"] {
+    for name in [
+        "brace{one",
+        "full\u{3000}space",
+        "a@b+c#d",
+        "a'b`",
+        "123",
+        "_run",
+        "演示",
+    ] {
         success(&vhs(&dir).args(["new", name]).output().unwrap());
         let path = format!("{name}.tape");
         let text = fs::read_to_string(dir.path().join(&path)).unwrap();
@@ -204,6 +212,27 @@ fn new_validate_manual_themes_completion() {
         success(&result);
         assert!(result.stdout.len() > 100);
     }
+}
+
+#[test]
+fn validation_accepts_empty_tapes_without_making_them_executable() {
+    let dir = tempfile::tempdir().unwrap();
+    for text in ["", "  \n# comment only\n"] {
+        fs::write(dir.path().join("empty.tape"), text).unwrap();
+        success(&vhs(&dir).args(["validate", "empty.tape"]).output().unwrap());
+        let result = vhs(&dir).arg("empty.tape").output().unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("no input"));
+    }
+}
+
+#[test]
+fn dotfile_outputs_use_their_full_basename_as_the_extension() {
+    let dir = tempfile::tempdir().unwrap();
+    let tape = r#"Output .txt Output sub/.gif Set Width "360" Set Height '180' Sleep 250ms"#;
+    success(&stdin(&dir, &["-q"], tape));
+    assert_eq!(gif_size(&dir.path().join("sub/.gif")), (360, 180));
+    assert!(dir.path().join(".txt").metadata().unwrap().len() > 0);
 }
 
 #[test]
