@@ -92,11 +92,15 @@ pub fn background(s: &Settings, layout: Layout, cancel: &Cancellation) -> Result
         for (i, color) in colors.into_iter().enumerate() {
             let offset = cy + i as i32 * (r * 2 + (layout.bar / 6) as i32);
             let cx = if right { w as i32 - offset } else { offset };
+            // A large title bar can put whole buttons outside a narrow
+            // window. Clip before rasterizing, even for a partially visible rim.
+            let start = (-r).max(-cx);
+            let end = r.min(w as i32 - cx);
+            if start >= end {
+                continue;
+            }
             for dy in -r..r {
-                for dx in -r..r {
-                    if !(0..w as i32).contains(&(cx + dx)) {
-                        continue;
-                    }
+                for dx in start..end {
                     let dist = (dx as f32 + 0.5).hypot(dy as f32 + 0.5);
                     let mut alpha = (r as f32 - dist).clamp(0., 1.);
                     if rings {
@@ -108,4 +112,46 @@ pub fn background(s: &Settings, layout: Layout, cancel: &Cancellation) -> Result
         }
     }
     Ok((base, clip))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn narrow_bar_matches_the_visible_part_of_a_wide_bar() {
+        let mut s = Settings {
+            padding: 0,
+            height: Some(80),
+            bar_size: 60,
+            ..Settings::default()
+        };
+        let (_, cell) = crate::render::fonts::Fonts::new(&s).unwrap();
+        let draw = |s: &Settings| {
+            background(s, Layout::new(s, cell).unwrap(), &Cancellation::default())
+                .unwrap()
+                .0
+        };
+        for bar in [Bar::Rings, Bar::ColorfulRight] {
+            s.bar = bar;
+            s.width = Some(160);
+            let mut full = draw(&s);
+            s.width = Some(28);
+            let mut narrow = draw(&s);
+            let left = if bar == Bar::Rings { 0 } else { 160 - 28 };
+            for y in 0..80 {
+                assert_eq!(narrow.row_mut(y), &full.row_mut(y)[left..left + 28]);
+            }
+        }
+
+        s.bar_size = 65000;
+        s.height = Some(65008);
+        s.width = Some(4);
+        assert!(
+            draw(&s)
+                .pixels
+                .iter()
+                .all(|&p| p == opaque(s.theme.background()))
+        );
+    }
 }

@@ -69,11 +69,14 @@ pub fn names() -> Vec<&'static str> {
 
 fn suggestions(name: &str) -> String {
     let needle = name.to_lowercase();
+    let length = needle.chars().count();
     let suggestions: Vec<_> = names()
         .into_iter()
         .filter(|candidate| {
             let candidate = candidate.to_lowercase();
-            needle.starts_with(&candidate) || strsim::levenshtein(&needle, &candidate) <= 2
+            needle.starts_with(&candidate)
+                || (length.abs_diff(candidate.chars().count()) <= 2
+                    && strsim::levenshtein(&needle, &candidate) <= 2)
         })
         .collect();
     if suggestions.is_empty() {
@@ -200,6 +203,15 @@ impl Theme {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_suggestions_keep_prefixes_and_count_unicode_scalars() {
+        let suffix = "界".repeat(30_000);
+        assert!(suggestions(&format!("Dracula{suffix}")).contains("Dracula"));
+        assert!(suggestions("D🌙acula").contains("Dracula"));
+        assert_eq!(suggestions(&suffix), "theme does not exist");
+    }
+
     #[test]
     fn catalog_and_color_cube() {
         assert_eq!(names().len(), 348);
