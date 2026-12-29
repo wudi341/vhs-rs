@@ -505,47 +505,68 @@ fn a_delayed_screenshot_uses_the_cursor_of_the_recorded_frame() {
     use std::io::{BufRead, BufReader};
     use std::time::Duration;
 
-    let dir = tempfile::tempdir().unwrap();
-    let script = r##"Output frames/
-Set Shell bash Set Width 500 Set Height 260 Set Padding 12 Set FontSize 16
-Set Theme {"background":"#171717","foreground":"#ededed","cursor":"#ff00ff"}
-Set Framerate 4 Set CursorBlink true
-Type@1ms "x" Sleep 340ms Screenshot shot.png Hide"##;
-    fs::write(dir.path().join("shot.tape"), script).unwrap();
-    let mut child = vhs(&dir)
-        .arg("shot.tape")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    // The requested tick at 500 ms normally has a visible cursor. A pause
-    // can push it past 600 ms. Only require that the two actual images agree.
-    let mut log = BufReader::new(child.stdout.as_mut().unwrap()).lines();
-    assert!(log.any(|line| line.unwrap().starts_with("Screenshot ")));
-    std::thread::sleep(Duration::from_millis(45));
-    let pid = Pid::from_raw(child.id() as i32);
-    kill(pid, Signal::SIGSTOP).unwrap();
-    std::thread::sleep(Duration::from_millis(375));
-    kill(pid, Signal::SIGCONT).unwrap();
-    success(&child.wait_with_output().unwrap());
-    let paths = frame_files(&dir.path().join("frames"), "frame-cursor-");
-    let cursor = |path: &Path| {
+    // The screenshot includes padding, but exported cursor frames do not.
+    // Compare both in canvas coordinates, even if their row strides differ.
+    let cursor = |path: &Path, inset: usize| {
         let file = BufReader::new(fs::File::open(path).unwrap());
         let mut image = png::Decoder::new(file).read_info().unwrap();
         let mut data = vec![0; image.output_buffer_size().unwrap()];
         let info = image.next_frame(&mut data).unwrap();
         assert_eq!(info.color_type, png::ColorType::Rgba);
+        let width = info.width as usize;
+        assert_eq!(
+            (width + 2 * inset, info.height as usize + 2 * inset),
+            (500, 260)
+        );
         data.as_chunks::<4>()
             .0
             .iter()
             .enumerate()
-            .filter_map(|(i, p)| (*p == [255, 0, 255, 255]).then_some(i))
+            .filter_map(|(i, p)| {
+                (*p == [255, 0, 255, 255]).then_some((i % width + inset, i / width + inset))
+            })
             .collect::<Vec<_>>()
     };
-    assert_eq!(
-        cursor(&dir.path().join("shot.png")),
-        cursor(paths.last().unwrap())
-    );
+
+    // Always exercise the nonempty comparison, even when the pause hides
+    // the blinking cursor on this machine.
+    for blink in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let script = format!(
+            r##"Output frames/
+Set Shell bash Set Width 500 Set Height 260 Set Padding 12 Set FontSize 16
+Set Theme {{"background":"#171717","foreground":"#ededed","cursor":"#ff00ff"}}
+Set Framerate 4 Set CursorBlink {blink}
+Type@1ms "x" Sleep 340ms Screenshot shot.png Hide"##
+        );
+        fs::write(dir.path().join("shot.tape"), script).unwrap();
+        let mut child = vhs(&dir)
+            .arg("shot.tape")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The requested tick at 500 ms normally has a visible cursor. A pause
+        // can push it past 600 ms. Only require that the two actual images agree.
+        let mut log = BufReader::new(child.stdout.as_mut().unwrap()).lines();
+        assert!(log.any(|line| line.unwrap().starts_with("Screenshot ")));
+        std::thread::sleep(Duration::from_millis(45));
+        let pid = Pid::from_raw(child.id() as i32);
+        kill(pid, Signal::SIGSTOP).unwrap();
+        std::thread::sleep(Duration::from_millis(375));
+        kill(pid, Signal::SIGCONT).unwrap();
+        success(&child.wait_with_output().unwrap());
+        let paths = frame_files(&dir.path().join("frames"), "frame-cursor-");
+        let recorded = cursor(paths.last().unwrap(), 12);
+        if !blink {
+            assert!(!recorded.is_empty(), "steady cursor must be visible");
+        }
+        assert_eq!(
+            cursor(&dir.path().join("shot.png"), 0),
+            recorded,
+            "blink={blink}"
+        );
+    }
 }
 
 #[cfg(unix)]

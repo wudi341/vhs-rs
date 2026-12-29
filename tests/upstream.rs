@@ -594,6 +594,10 @@ fn zero_delay_typing_preserves_individual_key_writes() {
                 "-e",
                 "signal=none",
                 "-xx",
+                // The PTY master can be a device at /dev/ptmx or a link
+                // to the instance inside the devpts mount.
+                "-P",
+                "/dev/ptmx",
                 "-P",
                 "/dev/pts/ptmx",
                 "-o",

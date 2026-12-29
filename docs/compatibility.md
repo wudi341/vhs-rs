@@ -155,13 +155,15 @@ JQP 的[状态切换](https://github.com/noahgorstein/jqp/blob/v0.9.0/tui/bubble
 
 ### Windows 验证范围
 
+在 GitHub Actions 的[原生 Windows x64 任务](https://github.com/wudi341/vhs-rs/actions/runs/52639386282/job/162897105664)中，提交 `95dea8a` 的 MSVC 完整和精简配置分别通过 87 和 84 项测试，两组各有 3 项可选测试未运行。两次都用 ConPTY 启动 `cmd.exe`，输入命令，等待环境变量展开后的独立输出行，检查文本记录并解码 900 × 400 的 GIF。这一结果针对 Windows 上从源码构建的程序。发布包里的 `vhs.exe` 使用 LLVM-MinGW 交叉编译，以下单独记录其验证范围。
+
 Windows x64 版和 Go 参考程序在 Wine 10 下都接受 108 份语法有效的脚本，均拒绝 `errors/parser.tape`。`errors/require.tape` 和 `errors/dimensions.tape` 在录制阶段才会失败。两个 Rust 版本和 Go 的 `new` 与 `validate` 各重复三轮，18 次调用都成功。生成的模板有差别。Go 指定 Bash 并检查 `echo`，Rust 的[简版模板](../examples/demo.tape)使用平台默认 Shell。Wine 下的命令行测试没有覆盖原生 Windows 的伪终端录制。
 
 对 `4286031` 的 Windows x64 交叉构建又检查了全部 109 个脚本的校验结果、模板、主题、手册和补全。优化测试程序在 Wine 10 下通过 69 个单元测试。另通过 11 个无需 ConPTY 的 CLI 测试，7 个未选入这轮测试。测试时重建的 `vhs.exe` 与交付文件的 SHA-256 均为 `674094b2ad181865d5f74c6d0a36f1f1f473bdc77fe8a06ccf1b9692975abefe`。
 
 为单独检查绘制和编码，故意选择一个未安装的已知 Shell。空终端的 440 × 260 截图和动作文本与 Linux 版完全相同。Linux 采到 7 对 PNG，生成 16 帧 GIF。Windows 采到 8 对，生成 18 帧。分层内容和 GIF 解码后的不同画面逐一相同，每帧时长均为 40 毫秒。这项测试没有向 Shell 发送输入。
 
-Wine 10 的真实 `cmd` 录制未通过。独立控制台程序和 Rust 版都遇到 Wine 不识别 `--inheritcursor` 的问题。原版 Go 在调整控制台尺寸时失败，独立程序在两组创建参数下调用 `ResizePseudoConsole` 都得到 `0x80004001`。在单独目录测试微软的 [ConPTY 运行库](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261218001)也未能在 Wine 建立控制台。未把该组件打入发行包。请在原生系统上验证 ConPTY 交互和中断行为。
+Wine 10 的真实 `cmd` 录制未通过。独立控制台程序和 Rust 版都遇到 Wine 不识别 `--inheritcursor` 的问题。原版 Go 在调整控制台尺寸时失败，独立程序在两组创建参数下调用 `ResizePseudoConsole` 都得到 `0x80004001`。在单独目录测试微软的 [ConPTY 运行库](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261218001)也未能在 Wine 建立控制台。未把该组件打入发行包。原生 Windows 的回显用例没有覆盖管道阻塞和中断行为。
 
 ## 0.1.1 上游实录
 
@@ -209,7 +211,7 @@ Wine 10 的真实 `cmd` 录制未通过。独立控制台程序和 Rust 版都�
 - **README 片段**。测试 `Wait` 时提供包含 `World` 的提示符，`Source` 使用仅设置尺寸和边距的本地文件，构建示例使用最小的临时 Go 项目。对截图版的隐藏片段追加 `Show`，再追加 250 毫秒的可见等待和截图。文档中的占位命令可能显示 Shell 错误。
 - **原版异常**。`settings/set-shell-custom.tape` 选择 `ksh`，原版校验通过但执行时报错，Rust 版支持该 Shell。`meta.tape` 的局部主题缺少背景色，原版传给 FFmpeg 的颜色为空，导致编码失败。另在副本中补上默认背景色后，原版可输出两种视频。Rust 版直接对局部主题补默认值。这两份不计入原样配对。
 - **终端启动**。先用 80 列、24 行等待 Shell 提示符，再按 Tape 调整尺寸。保留启动画面的左上区域，裁掉超出窗口的部分。原版 OSH 在收到窗口调整信号后会报告 `Interrupted system call`，Rust 版对 OSH 直接按目标尺寸启动。Nushell 和 Xonsh 禁用个人启动配置与历史写入。Nushell 的首次配置提示可能不同，同路径复测为两版准备了空的初始配置。
-- **平台**。Linux x86-64 完成实录与解码，10 种 Shell 做了执行与等待测试。`set-shell-cmd.tape` 通过 Linux 版驱动 Wine 10 的 `cmd.exe`。两个 Windows x64 程序在 Wine 下通过版本查询、模板创建和 109 份脚本校验。Wine 的控制台不支持 Rust 版所用的 `--inheritcursor`，其 `ResizePseudoConsole` 也未实现，两个 Windows 程序在该环境下均未完成 PTY 录制。macOS arm64 做了交叉编译检查。仓库 CI 包含 Windows 原生 `cmd.exe` 回显测试，仍需在真实 Windows 和 macOS 上验证。
+- **平台**。Linux x86-64 完成实录与解码，10 种 Shell 做了执行与等待测试。`set-shell-cmd.tape` 通过 Linux 版驱动 Wine 10 的 `cmd.exe`。两个 Windows x64 程序在 Wine 下通过版本查询、模板创建和 109 份脚本校验。Wine 的控制台不支持 Rust 版所用的 `--inheritcursor`，其 `ResizePseudoConsole` 也未实现，两个 Windows 程序在该环境下均未完成 PTY 录制。macOS arm64 做了交叉编译检查。这些条件对应 0.1.1 实录。后续的原生测试见[三平台 CI 记录](https://github.com/wudi341/vhs-rs/actions/workflows/ci.yml)。
 - **运行开销**。用 [benchmark.tape](../examples/benchmark.tape) 在同一对 CPU 核心上轮换顺序各运行三次。原版的进程耗时中位数为 6.407 秒，Rust 0.1.1 为 2.609 秒，包含 Shell、脚本等待与 GIF 生成。按 Linux 子进程资源统计，最大常驻内存中位数分别约为 189 MiB 和 17 MiB。该数值是单个进程的峰值，不能当作进程树内存总和。这是特定主机和脚本的结果。
 
 ## 采样与播放时序
