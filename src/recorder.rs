@@ -282,37 +282,29 @@ impl Recorder<'_> {
     }
 
     fn send(&mut self, key: Key, modifiers: Modifiers) -> Result<()> {
-        self.send_text(&key.encode(modifiers, self.term.mode()))
-    }
-
-    fn send_text(&mut self, text: &str) -> Result<()> {
         self.term.input();
         if let Some(session) = self.session.as_mut() {
-            session.write(text.as_bytes())?;
+            let bytes = key.encode(modifiers, self.term.mode());
+            session.write(bytes.as_bytes())?;
         }
         Ok(())
     }
 
     fn type_text(&mut self, text: &str, mods: Modifiers, delay: Duration) -> Result<()> {
-        if delay.is_zero() {
-            // Batch input to reduce write calls, but keep draining program
-            // output for large pastes.
-            let mut bytes = String::new();
-            for c in text.chars() {
-                bytes.push_str(&Key::typed(c).encode(mods, self.term.mode()));
-                if bytes.len() >= 1024 {
-                    self.send_text(&bytes)?;
-                    bytes.clear();
-                    self.pump(Duration::ZERO)?;
-                }
-            }
-            if !bytes.is_empty() {
-                self.send_text(&bytes)?;
-            }
-            return self.delay(Duration::ZERO);
-        }
-        for c in text.chars() {
+        // Even at zero delay, VHS sends one key at a time. Combining a
+        // whole word in one PTY write can turn "home" into a Home event
+        // in a readline-style editor and prevents mode changes mid-input.
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
             self.send(Key::typed(c), mods)?;
+            // Give the reader a chance to consume this key before the next
+            // one, without charging a fixed delay to the recording clock.
+            if delay.is_zero()
+                && !chars.as_str().is_empty()
+                && self.session.as_ref().is_some_and(|s| !s.eof)
+            {
+                std::thread::yield_now();
+            }
             self.delay(delay)?;
         }
         Ok(())

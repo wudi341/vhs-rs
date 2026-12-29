@@ -390,6 +390,79 @@ read -rn1
     assert_eq!(capture(Path::new(env!("CARGO_BIN_EXE_vhs"))), expected);
 }
 
+/// A PTY can merge adjacent writes. Check the producer's write boundaries
+/// directly so this test does not depend on when a TUI happens to read.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "set VHS_REFERENCE_BIN to v2.0.1 and install Bash, FFmpeg and strace"]
+fn zero_delay_typing_preserves_individual_key_writes() {
+    if which::which("strace").is_err() {
+        return;
+    }
+    let reference = PathBuf::from(std::env::var_os("VHS_REFERENCE_BIN").unwrap())
+        .canonicalize()
+        .unwrap();
+    let writes = |exe: &Path| {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("word.tape"),
+            r#"Output trace.txt Set Shell bash Type@0ms "home界↑" Sleep 200ms"#,
+        )
+        .unwrap();
+        let result = Command::new("strace")
+            .args([
+                "-qq",
+                "-f",
+                "-e",
+                "trace=write",
+                "-e",
+                "signal=none",
+                "-xx",
+                "-P",
+                "/dev/pts/ptmx",
+                "-o",
+                "writes.txt",
+            ])
+            .arg(exe)
+            .args(["-q", "word.tape"])
+            .current_dir(dir.path())
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .env("HOME", dir.path())
+            .env("TMPDIR", dir.path())
+            .env("LANG", "C.UTF-8")
+            .env("VHS_PUBLISH", "false")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{exe:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        fs::read_to_string(dir.path().join("writes.txt"))
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.split('"').nth(1))
+            // portable-pty sends a newline and EOT on teardown.
+            .filter(|s| *s != r"\x0a\x04")
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    let expected = writes(&reference);
+    assert_eq!(
+        expected,
+        [
+            r"\x68",
+            r"\x6f",
+            r"\x6d",
+            r"\x65",
+            r"\xe7\x95\x8c",
+            r"\x1b\x5b\x41"
+        ]
+    );
+    assert_eq!(writes(Path::new(env!("CARGO_BIN_EXE_vhs"))), expected);
+}
+
 /// Replay a short JQP-like interaction with deterministic output. Decode the
 /// actual GIF against its own input clock rather than comparing two independent
 /// scheduler traces frame for frame.
