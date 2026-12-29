@@ -760,7 +760,7 @@ fn bash_sees_startup_size_then_tape_size_and_stops_echoing_after_exit() {
     let tape = r#"Output trace.txt
 Set Shell bash Set Columns 56 Set Rows 9 Set TypingSpeed 8ms
 Env PROMPT_COMMAND "test -f startup || stty size > startup"
-Env PS1 "custom$ " Env TERM dumb Env COLORTERM 256color
+Env PS1 "custom$ " Env TERM dumb Env COLORTERM "256color"
 Type "stty size" Enter Wait+Screen@3s /(?m)^9 56$/
 Type "echo $COLORTERM $TERM" Enter
 Wait+Screen@3s /(?m)^256color xterm-256color$/

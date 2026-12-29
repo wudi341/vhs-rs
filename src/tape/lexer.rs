@@ -75,6 +75,16 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    pub fn string_token(&mut self, expected: &str) -> Result<&'a str> {
+        let quoted = matches!(self.peek(), Some('"' | '\'' | '`'));
+        let value = self.string(expected)?;
+        ensure!(
+            quoted || super::bare_string(value),
+            "expected a string for {expected}, try quoting {value:?}"
+        );
+        Ok(value)
+    }
+
     pub fn key(&mut self) -> Result<(&'a str, bool)> {
         let quoted = matches!(self.peek(), Some('"' | '\'' | '`'));
         let value = if self.eat('@') {

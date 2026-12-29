@@ -237,14 +237,14 @@ fn command(l: &mut Lexer<'_>) -> Result<Op> {
                 }
             }
         }
-        "Require" => Op::Require(l.string("program")?.into()),
+        "Require" => Op::Require(l.string_token("program")?.into()),
         "Env" => {
             let key = l.string("environment variable")?;
             ensure!(
                 !key.is_empty() && !key.contains(['=', '\0']),
                 "invalid environment variable name"
             );
-            let value = l.string("value")?;
+            let value = l.string_token("environment variable value")?;
             ensure!(!value.contains('\0'), "NUL in environment variable");
             Op::Env(key.into(), value.into())
         }

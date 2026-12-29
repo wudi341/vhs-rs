@@ -5,6 +5,28 @@ fn parse_str(input: &str) -> Result<Vec<Command>> {
 }
 
 #[test]
+fn require_and_env_do_not_consume_commands_or_numbers_as_bare_strings() {
+    for value in [
+        "Enter",
+        "true",
+        "256color",
+        "12",
+        "/bin/bash",
+        "四",
+        "_name",
+        "ms",
+    ] {
+        for action in ["Env V", "Require"] {
+            let input = format!("{action} {value}");
+            assert!(parse_str(&input).is_err(), "{input}");
+            let quoted = format!(r#"{action} "{value}""#);
+            assert!(parse_str(&quoted).is_ok(), "{quoted}");
+        }
+    }
+    assert!(parse_str("Require ./bin/my_command Env TERM dumb Env PROMPT Home").is_ok());
+}
+
+#[test]
 fn bare_home_is_a_string_unless_a_keypress_is_explicit() {
     let commands = parse_str("Type Home Enter Copy Home Type 'go'\nHome Home 1 Home@10ms").unwrap();
     assert_eq!(commands.len(), 6);
