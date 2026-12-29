@@ -38,6 +38,10 @@ cargo about generate --locked --all-features --fail --format json -o target/lice
 
 发布时保留 `LICENSE`、本文件和 `licenses/`。对于包里没有附带完整许可的条目，核对各自的上游版本，特别是 [objc2](https://github.com/madsmtm/objc2/blob/d7d2fa23ceaa5e6096c923b081040e5d81b3b9df/LICENSE.md)、[windows-rs](https://github.com/microsoft/windows-rs/blob/db06b51c2ebb743efb544d40e3064efa49f28d38/license-mit)、[winapi-rs](https://github.com/retep998/winapi-rs/blob/0.3/LICENSE-MIT)、[rust-delegate](https://github.com/Kobzol/rust-delegate/blob/b129d4cbf4cc499eff7743365dcb0fe5d8d2e820/LICENSE-MIT) 和 r-efi 的 `AUTHORS`。
 
+## 发行包中的运行库
+
+平台包还在 `licenses/runtime/` 中提供编译工具链自带的 Rust 标准库版权说明和许可文本。Linux 静态构建附带 musl 的 `COPYRIGHT`，Windows x64 构建附带 LLVM 和 MinGW-w64 的许可及运行库声明。用于制作各包的版本与目录布局见[发布说明](docs/release.md)。
+
 ## 外部程序
 
 FFmpeg 是可选的外部进程。项目没有捆绑 FFmpeg、Shell、原版 VHS 可执行文件、浏览器或用户机器上的其他字体。单独分发这些程序或字体时，请查看其各自的许可。

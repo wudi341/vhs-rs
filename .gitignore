@@ -2,3 +2,4 @@
 /out/
 /.ssh/
 /dist/
+__pycache__/
