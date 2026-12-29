@@ -16,14 +16,19 @@
 
 ## 复现自动测试
 
-标准测试会在临时目录中运行内置的 Tape，包括组合键的实际 PTY 字节、Bash 补全、隐藏与恢复、剪贴板、文字层和光标层的编号，以及 GIF、MP4 和 WebM 的帧数与展示时间。[组合键样本](../tests/fixtures/modifiers.txt) 来自参考程序的 193 次校验，可离线回归。FFmpeg、ffprobe、OpenSSH 等可选工具未安装时，依赖它们的检查会跳过。
+标准测试会在临时目录中运行内置的 Tape，包括组合键的实际 PTY 字节、Bash 补全、隐藏与恢复、剪贴板、文字层和光标层的编号，以及 GIF、MP4 和 WebM 的帧数与展示时间。FFmpeg、ffprobe、OpenSSH 等可选工具未安装时，依赖它们的检查会跳过。以下样本可以离线回归。
+
+- [组合键](../tests/fixtures/modifiers.txt) 包含参考程序的 193 次校验结果。
+- [实时计数器](../tests/fixtures/realtime.json) 记录应用实际写出的终端数据、应用收到的应答和 20 处屏幕与光标检查点。
+- [多视图程序启动](../tests/fixtures/composable-views.json) 只取前 240 字节。在第 106 字节，回显的制表符将光标移到第 4 行第 9 列，这一行仍应为空。随后的清屏会抹去这个差异。
+- [旋转动画](../tests/fixtures/spinners.tape)用[简短的 Bash 脚本](../tests/fixtures/spinners.sh)重放最后两次更新。按键控制切换，核对动作文字、独立截图和连续 PNG 里的三个状态。这个测试不依赖真实动画的刷新速度。
 
 ```sh
 cargo test --locked --all-features
 cargo test --locked --no-default-features
 ```
 
-对照测试需要上游源码和独立的参考程序。请使用自己信任的二进制文件。在 Unix 上还需要 Bash、stty、dd、FFmpeg 和 DejaVu Sans Mono 字体。
+对照测试需要上游源码和独立的参考程序。请使用自己信任的二进制文件。在 Unix 上还需要 Bash、stty、dd、FFmpeg 和 DejaVu Sans Mono 字体。Linux 的零延时按键测试使用 `strace` 观察 PTY 主端的写入边界，未安装时会跳过。
 
 ```sh
 export VHS_UPSTREAM_ROOT=/path/to/vhs-v2.0.1
@@ -32,7 +37,28 @@ cargo test --locked --test upstream -- --ignored --nocapture
 cargo test --locked --test cli installed_shells -- --ignored --nocapture
 ```
 
-`tests/upstream.rs` 逐个校验上游脚本、提取 README 中的 Tape 代码块、比较主题列表，并用三份内置脚本对照 Shell 行列、日志、文本、截图尺寸、PNG 帧号、GIF 首帧像素及延时和原始 PTY 回复。测试会在关闭回显后发送一批设备属性、光标位置、窗口尺寸和调色板查询，直接比较 Shell 读到的字节。这组自动测试不会执行外部仓库的 Tape。全量实录在单独的临时工作目录中进行，需先审阅脚本，准备下面列出的依赖。
+`tests/upstream.rs` 逐个校验上游脚本、提取 README 中的 Tape 代码块、比较主题列表，并用内置脚本对照 Shell 行列、日志、文本、截图尺寸、PNG 帧号、GIF 像素和帧间隔。关闭回显后，直接比较应用读到的设备属性、光标位置、窗口尺寸和调色板回复。这组测试不会执行外部仓库的 Tape。全量实录在单独的临时工作目录中进行，需先审阅脚本，准备下面列出的依赖。
+
+滚动测试每收到一个方向键就重绘，另在第七行用颜色标出当前行号。两版分别以 10、25、50、60 Hz 取样。逐帧解码 GIF，将标记与本次录制的文字层 PNG 比对。这个测试同时检查实际播放内容、帧数、展示时间和末屏滚动结果。
+
+窗口尺寸测试包含偶数取整的临界值。`Set Rows` 和 `Set Columns` 先换算出视频尺寸，宽高向上取偶数后，再计算实际可用的行列。例如在 DejaVu Sans Mono 20 px、默认内边距下，`Set Rows 6 Set Columns 30` 得到 548 × 298 的画面，终端实际为 7 行 31 列。应用的 `stty size`、按单元格和按像素的窗口查询都应反映这个尺寸。
+
+## 0.1.2 兼容性复测
+
+本节多轮录制固定在兼容性候选提交 `2919574`。后续的输入队列、外部编码器中断和参数校验改动单独验收。在 20 个末屏案例的四轮实录中，80 对有 30 对末屏逐字相同。用两版分别处理同一批 63 份终端输出，全部末屏、1,235 个屏幕与光标检查点一致。日常测试默认回放仓库中的计数器样本。以下命令还需要本地验证包中的完整 PTY 语料，普通二进制包和源码包只含精简的回归样本。
+
+```sh
+export VHS_REPLAY_ROOT=/path/to/verification-0.1.2/probes/streams
+cargo test --locked --bin vhs captured_tui_redraws -- --ignored
+```
+
+每份输入分别按 1 字节、7 字节和 4,096 字节分块重放。比较每个指定字节偏移处的全部可见行和光标坐标，并校验全程终端应答。这个测试不启动录制中的应用，也不会把捕获的字节作为 Shell 命令执行。
+
+Windows x64 版和 Go 参考程序在 Wine 10 下都接受 108 份语法有效的脚本，均拒绝 `errors/parser.tape`。`errors/require.tape` 和 `errors/dimensions.tape` 在录制阶段才会失败。两个 Rust 版本和 Go 的 `new` 与 `validate` 各重复三轮，18 次调用都成功。生成的模板有差别。Go 指定 Bash 并检查 `echo`，Rust 的[简版模板](../examples/demo.tape)使用平台默认 Shell。Wine 下的命令行测试没有覆盖原生 Windows 的伪终端录制。
+
+对 `9749082` 的 Windows x64 交叉构建又检查了全部 109 个脚本的校验结果、模板、主题、手册和补全。用缺少已知 Shell 的空终端路径测试窗口、边距和光标，440×260 截图与 Linux 构建完全相同。两层 PNG 与 GIF 均能解码。这个实验不涉及 Shell 输入。
+
+Wine 10 的真实 `cmd` 录制未通过。独立控制台程序和 Rust 版都遇到 Wine 不识别 `--inheritcursor` 的问题。原版 Go 在调整控制台尺寸时失败，独立程序在两组创建参数下调用 `ResizePseudoConsole` 都得到 `0x80004001`。在单独目录测试微软的 [ConPTY 运行库](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261218001)也未能在 Wine 建立控制台。未把该组件打入发行包。请在原生系统上验证 ConPTY 交互和中断行为。
 
 ## 0.1.1 上游实录
 
@@ -101,10 +127,12 @@ cargo test --locked --test cli installed_shells -- --ignored --nocapture
 
 1. 正常录制在当前工作目录的真实 Shell 中运行。`Env` 只传给该次 Shell，`Require` 在启动前检查。输出和输入路径采用当前工作目录。`Source` 在当前目录找不到时还会查找引用方所在目录。被引用文件的 `Output` 会被忽略，嵌套引用会报错。
 2. `Set Shell` 与 `Env` 在启动前生效。将其他全局设置和 `Require` 放在第一条动作或 `Env` 之前。运行中只允许更改 `TypingSpeed`。`Width` 与 `Columns`、`Height` 与 `Rows` 分别互斥。默认画布 1200 × 600，字号 22，内边距 60，50 FPS，每键 50 ms。
-3. `Wait` 默认在光标行查找 `/>$/`，超时 15 秒。`Wait+Screen` 查找可见屏幕，包含滚动后的历史行。使用 Rust regex，部分 Go 正则转义与 Unicode 规则存在差异。正则可能匹配刚刚键入的命令，匹配输出时可以用换行或 `(?m)` 限定整行。
+3. `Wait` 默认在光标行查找 `/>$/`，超时 15 秒。先立即检查，此后每 10 毫秒检查一次。`Set WaitTimeout 0s` 只检查当前状态，显式的 `Wait@time` 需要正时长。Shell 退出后仍遵循相同超时。等待失败时会保留已经完成的可见动作文本，不生成半段视频。`Wait+Screen` 查找可见屏幕，包含滚动后的历史行。正则仍使用 Rust regex，同时处理 Go 的 `\Q…\E` 字面量、ASCII 字符类与词边界，计次重复上限为 1,000。各引擎支持的标志、转义和 Unicode 属性仍有差别。用 `(?m)` 限定整行可避免把键入的命令当成输出，见[等待示例](../examples/wait.tape)。
 4. `Hide` 停止定时取帧和文本快照，但显式 `Screenshot` 仍生效。隐藏操作的结果会保留在终端屏幕中，必要时在 `Show` 之前执行 `Ctrl+L` 或 `clear`。文本输出每个动作写入所有可见行，去除行末空格，以 80 个 `─` 分隔。
 5. `LoopOffset` 参照 v2.0.1 实现，带不带百分号都表示百分比。偏移以采样帧数向上取整后循环移动，截图保留原始时间点。导出的两层 PNG 保留旋转后的帧序号。例如 11 帧设为 30% 时，前 4 帧移至末尾，编号从 00005 到 00015。
 6. 纯色边距使用 `"#RRGGBB"`。图片边距支持本地 PNG，其他格式通过外部 FFmpeg 解码。字形边缘、彩色表情、复杂文字排版、字体回退、调色板和实时采样受实现与系统影响。没有承诺逐像素、逐帧或二进制相同。
-7. 增加了 `Home`、`End`、`sh`、`dash`、`ksh` 和无图形环境中配对使用 `Copy`/`Paste` 的回退。单独使用 `Paste` 需要可读取的系统剪贴板。建议安装含 prompt-toolkit 的 Xonsh。已知 Shell 在 PATH 中缺失时，按原版行为录制空终端。可用 `Require` 将缺少程序视为错误。未知 Shell、无法读取脚本、错误的数值以及不支持的输出类型会明确报错。
+7. 增加了 `Home`、`End`、`sh`、`dash`、`ksh` 和无图形环境中配对使用 `Copy`/`Paste` 的回退。原版把跟在 `Type`、`Copy` 后面的 `Home` 解析成文字。若要发送 Home 键，明确写成 `Home 1`。单独使用 `Paste` 需要可读取的系统剪贴板。建议安装含 prompt-toolkit 的 Xonsh。已知 Shell 在 PATH 中缺失时，按原版行为录制空终端。可用 `Require` 将缺少程序视为错误。未知 Shell、无法读取脚本、错误的数值以及不支持的输出类型会明确报错。
 8. `serve` 信任每一个获准提交脚本的人。服务不提供命令沙箱。为避免无认证的远程 Shell，非回环地址要求配置公钥列表。每份输入最多 8 MiB，最多并发录制四份。只回传一份视频，不按远端指定路径保存其他输出。SSH 支持以 Ed25519 密钥验证，未启用所有 OpenSSH 可选算法和带选项的公钥行。
 9. 为避免异常分配，最大画布为 64 × 1024² 像素，网格最多 200 万格。网格缓存预算为 16 MiB，字形缓存预算为 32 MiB。进程还需要显示网格、像素缓冲和索引空间。超出网格预算的画面需要有足够临时磁盘空间。文件按各自的目标路径暂存后替换，多个输出不构成统一事务。
+10. `validate` 接受空文件或纯注释，执行时会报告没有输入。部分无效数值和未闭合的表达式会在解析时被拒绝。`Env` 的值与 `Require` 的参数必须是字符串。数字开头、保留字和绝对路径应加引号。Rust 还接受 UTF-8 BOM 和一些未加引号的路径写法。为便于原版执行，建议始终给带特殊字符的路径加引号。
+11. Unix 上待写入终端的输入最多缓存 1 MiB。若应用一直不读取，超出限制或结束时未送达会报错。取消时会尝试回收 Shell、前台作业和正在处理的 FFmpeg。脱离终端的后台进程可能继续执行。Windows 通过 ConPTY 管道读写，阻塞行为需在 Windows 上单独验证。
